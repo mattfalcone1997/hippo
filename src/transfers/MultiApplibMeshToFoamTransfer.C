@@ -7,6 +7,7 @@
 #include "MooseError.h"
 #include "MultiApp.h"
 #include "Registry.h"
+#include "MooseVariableFieldBase.h"
 #include <memory>
 #include <set>
 
@@ -25,7 +26,9 @@ MultiApplibMeshToFoamTransfer::validParams()
       "volume", false, "Transfer values at cell centres into the receiving internal field.");
   params.addRequiredParam<VariableName>(
       "foam_variable", "Registered destination object name (variable, BC, or other field owner)");
-  params.addRequiredParam<VariableName>("libmesh_variable", "Source libMesh scalar field variable");
+  params.addRequiredParam<VariableName>(
+      "libmesh_variable",
+      "Source libMesh scalar or vector field, which determines the destination type");
   params.addParam<MooseEnum>("evaluation_method",
                              MooseEnum("shape_function nearest_location", "shape_function"),
                              "Source field evaluation method.");
@@ -67,13 +70,12 @@ MultiApplibMeshToFoamTransfer::validateVolumeDestination()
   bool size_mismatch = false;
 
   // Check local storage only on parent ranks hosting the child.
-  if (_destination_accessor)
+  if (_transfer->hasAccessor())
   {
-    auto & accessor = _destination_accessor->get();
-    missing_internal = !accessor.hasInternalField();
+    missing_internal = !_transfer->hasInternalField();
     if (!missing_internal)
-      size_mismatch = accessor.internalField().size() !=
-                      foamProblem(getActiveToProblem()).mesh().fvMesh().nCells();
+      size_mismatch =
+          _transfer->internalSize() != foamProblem(getActiveToProblem()).mesh().fvMesh().nCells();
   }
 
   // Ranks without a child must report the same failure before entering evaluation collectives.
@@ -87,14 +89,23 @@ MultiApplibMeshToFoamTransfer::validateVolumeDestination()
                "Destination internal field size must match the local OpenFOAM cell count.");
 }
 
+Point
+MultiApplibMeshToFoamTransfer::mapFoamPointToSourceFrame(const Foam::vector & point) const
+{
+  Point point_in_target_frame;
+  for (unsigned int d = 0; d < Foam::vector::nComponents; ++d)
+    point_in_target_frame(d) = point[d];
+  return mapPointToActiveSourceFrame(point_in_target_frame);
+}
+
 void
 MultiApplibMeshToFoamTransfer::buildTransferMapping()
 {
-  _outgoing_points.clear();
+  _boundary_points.clear();
   _volume_points.clear();
 
   // Collect destination points on parent ranks hosting the Hippo child.
-  if (_destination_accessor)
+  if (_transfer->hasAccessor())
   {
     auto & foam_problem = foamProblem(getActiveToProblem());
     const auto & mesh = foam_problem.mesh().fvMesh();
@@ -106,21 +117,18 @@ MultiApplibMeshToFoamTransfer::buildTransferMapping()
       const auto & centres = mesh.C().primitiveField();
       _volume_points.reserve(centres.size());
       for (const auto & point : centres)
-      {
-        libMesh::Point point_in_target_frame;
-        for (auto d = 0; d < Foam::vector::nComponents; ++d)
-          point_in_target_frame(d) = point[d];
-        _volume_points.push_back(mapPointToActiveSourceFrame(point_in_target_frame));
-      }
+        _volume_points.push_back(mapFoamPointToSourceFrame(point));
     }
 
-    const auto foam_boundaries = isParamSetByUser("foam_boundaries")
-                                     ? getParam<std::vector<std::string>>("foam_boundaries")
-                                     : _destination_accessor->get().boundaryNames();
+    std::vector<std::string> foam_boundaries;
+    if (isParamSetByUser("foam_boundaries"))
+      foam_boundaries = getParam<std::vector<std::string>>("foam_boundaries");
+    else
+      foam_boundaries = _transfer->boundaryNames();
 
     for (const auto & boundary : foam_boundaries)
     {
-      if (_outgoing_points.find(boundary) != _outgoing_points.end())
+      if (_boundary_points.find(boundary) != _boundary_points.end())
         mooseError("Patch '", boundary, "' is specified more than once.");
 
       const auto patch_id = patches.findIndex(boundary);
@@ -128,21 +136,15 @@ MultiApplibMeshToFoamTransfer::buildTransferMapping()
         mooseError("Unknown OpenFOAM patch '", boundary, "'.");
 
       const auto & patch = patches[patch_id];
-      const auto & field = _destination_accessor->get().boundaryField(boundary);
-      if (field.size() != patch.size())
+      if (patch.size() != _transfer->boundarySize(boundary))
         mooseError("Destination field size does not match OpenFOAM patch '", boundary, "'.");
 
       // Store boundary face centres in patch field order.
-      auto & points = _outgoing_points[boundary];
+      auto & points = _boundary_points[boundary];
       points.reserve(patch.size());
 
       for (const auto & point : patch.Cf())
-      {
-        libMesh::Point point_in_target_frame;
-        for (auto d = 0; d < Foam::vector::nComponents; ++d)
-          point_in_target_frame(d) = point[d];
-        points.push_back(mapPointToActiveSourceFrame(point_in_target_frame));
-      }
+        points.push_back(mapFoamPointToSourceFrame(point));
     }
   }
 
@@ -155,7 +157,7 @@ MultiApplibMeshToFoamTransfer::buildTransferMapping()
     // The union gives all parent ranks the same order and also permits rank-dependent
     // boundary selections in partial accessors.
     std::set<std::string> boundaries;
-    for (const auto & entry : _outgoing_points)
+    for (const auto & entry : _boundary_points)
       boundaries.insert(entry.first);
     comm().set_union(boundaries);
     _boundaries.assign(boundaries.begin(), boundaries.end());
@@ -164,26 +166,17 @@ MultiApplibMeshToFoamTransfer::buildTransferMapping()
 }
 
 void
-MultiApplibMeshToFoamTransfer::transferVariables()
+MultiApplibMeshToFoamTransfer::transferValues()
 {
   const std::vector<Point> empty_points;
-  Foam::Field<Foam::scalar> empty_field;
   if (getParam<bool>("volume"))
-  {
-    auto & field =
-        _destination_accessor ? _destination_accessor->get().internalField() : empty_field;
-    // All parent ranks evaluate volume first, including those without a destination.
-    _source_evaluator->evaluate(_volume_points, field);
-  }
+    _transfer->evaluateInternal(_volume_points);
   for (const auto & boundary : _boundaries)
   {
-    const auto local = _outgoing_points.find(boundary);
-    const bool has_boundary = local != _outgoing_points.end();
-    const auto & points = has_boundary ? local->second : empty_points;
-    auto & field =
-        has_boundary ? _destination_accessor->get().boundaryField(boundary) : empty_field;
-    // Every source rank participates, including those without a destination app.
-    _source_evaluator->evaluate(points, field);
+    const auto local = _boundary_points.find(boundary);
+    const auto & points = local != _boundary_points.end() ? local->second : empty_points;
+    // Every source rank participates, including ranks without this destination patch.
+    _transfer->evaluateBoundary(boundary, points);
   }
 }
 
@@ -210,32 +203,42 @@ MultiApplibMeshToFoamTransfer::execute()
 
   if (!_mapping_built)
   {
-    // Every parent rank can own source elements needed by a destination rank.
-    if (getParam<MooseEnum>("evaluation_method") == "nearest_location")
-    {
-      _source_evaluator = std::make_unique<LibMeshNearestLocationEvaluator<Foam::scalar>>(
-          getActiveFromProblem(),
-          _libmesh_var_name,
-          _displaced_source_mesh,
-          comm(),
-          getParam<MooseEnum>("source_type"),
-          getParam<unsigned int>("num_nearest_points"));
-    }
+    const auto & source = getActiveFromProblem().getVariable(
+        0, _libmesh_var_name, Moose::VarKindType::VAR_ANY, Moose::VarFieldType::VAR_FIELD_ANY);
+    if (source.fieldType() == Moose::VarFieldType::VAR_FIELD_VECTOR)
+      initializeTransfer<Foam::vector>(has_destination);
+    else if (source.fieldType() == Moose::VarFieldType::VAR_FIELD_STANDARD)
+      initializeTransfer<Foam::scalar>(has_destination);
     else
-    {
-      _source_evaluator = std::make_unique<LibMeshShapeFunctionEvaluator<Foam::scalar>>(
-          getActiveFromProblem(), _libmesh_var_name, _displaced_source_mesh, comm());
-    }
-
-    if (has_destination)
-    {
-      FoamProblem & foam_problem = foamProblem(getActiveToProblem());
-      _destination_accessor = std::ref(foam_problem.getFieldAccessor<Foam::scalar>(_foam_var_name));
-    }
+      paramError("libmesh_variable", "Transfers support scalar and vector fields only.");
 
     validateVolumeDestination();
     buildTransferMapping();
   }
 
-  transferVariables();
+  transferValues();
+}
+
+template <typename T>
+void
+MultiApplibMeshToFoamTransfer::initializeTransfer(bool has_destination)
+{
+  LibMeshSourceField<T> source(getActiveFromProblem(), _libmesh_var_name);
+  std::unique_ptr<LibMeshTransferEvaluator<T>> evaluator;
+  if (getParam<MooseEnum>("evaluation_method") == "nearest_location")
+    evaluator = std::make_unique<LibMeshNearestLocationEvaluator<T>>(
+        source,
+        getActiveFromProblem(),
+        _displaced_source_mesh,
+        comm(),
+        getParam<MooseEnum>("source_type"),
+        getParam<unsigned int>("num_nearest_points"));
+  else
+    evaluator = std::make_unique<LibMeshShapeFunctionEvaluator<T>>(
+        source, getActiveFromProblem(), _displaced_source_mesh, comm());
+
+  auto * accessor = has_destination
+                        ? &foamProblem(getActiveToProblem()).getFieldAccessor<T>(_foam_var_name)
+                        : nullptr;
+  _transfer = std::make_unique<LibMeshToFoamTransfer<T>>(std::move(evaluator), accessor);
 }

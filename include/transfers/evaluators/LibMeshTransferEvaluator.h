@@ -1,82 +1,59 @@
 #pragma once
 
-#include "MooseTypes.h"
+#include "LibMeshSourceField.h"
 #include "libmesh/parallel.h"
+#include <array>
 #include <tuple>
+#include <utility>
 #include <vector>
 
-class FEProblemBase;
-class MooseVariableFieldBase;
 namespace libMesh
 {
 class EquationSystems;
-class MeshBase;
 }
 
-namespace Foam
-{
-template <typename T>
-class Field;
-}
-
-/// Distributed source evaluation, independent of destination mesh and coordinate transforms.
-/// The distributed implementation is currently instantiated for Foam::scalar only.
+/// Distributed typed source evaluation, independent of destination geometry and field ownership.
 template <typename T>
 class LibMeshTransferEvaluator
 {
 public:
-  /// The communicator must outlive this evaluator and include all participating source ranks.
-  explicit LibMeshTransferEvaluator(const libMesh::Parallel::Communicator & communicator)
-    : _communicator(communicator)
+  /// The source system and communicator must outlive this evaluator.
+  LibMeshTransferEvaluator(LibMeshSourceField<T> source,
+                           const libMesh::Parallel::Communicator & communicator)
+    : _source(std::move(source)), _communicator(communicator)
   {
   }
-
   virtual ~LibMeshTransferEvaluator() = default;
 
-  /// Collective: write evaluated values into the destination in input point order.
-  /// Points are in the source frame. All ranks must call, even with an empty point list.
-  /// Error if any requested point has no contributing source sample across all ranks.
-  /// Destination size must match points; the borrowed field is never resized.
+  /// Collective: fill the borrowed field in source-frame point order, without resizing it.
+  /// All ranks participate, including ranks with empty destinations. Global misses are errors.
   void evaluate(const std::vector<Point> & points, Foam::Field<T> & destination) const;
 
 protected:
-  /// Look up and validate a scalar source field variable.
-  static MooseVariableFieldBase & getSourceVariable(FEProblemBase & problem,
-                                                    const VariableName & variable);
-
-  /// Select the source geometry, checking that a requested displaced problem exists.
-  static libMesh::EquationSystems & getSourceEquationSystems(FEProblemBase & problem,
-                                                             bool use_displaced);
-  static libMesh::MeshBase & getSourceMesh(FEProblemBase & problem, bool use_displaced);
-
-  /// A zero count represents no candidate; distance and entity ID are ignored in that case.
-  struct Candidate
+  /// A source value and the metadata needed to combine it with other evaluations.
+  struct EvaluationContribution
   {
-    using Tuple = std::tuple<T, unsigned, Real, dof_id_type>;
-
-    Tuple asTuple() const { return {value, count, distance_squared, entity_id}; }
-
-    static Candidate fromTuple(const Tuple & tuple)
-    {
-      const auto & [value, count, distance_squared, entity_id] = tuple;
-      return {value, count, distance_squared, entity_id};
-    }
-
-    /// FE: local sum in incoming candidates, weighted average in accumulated results.
-    /// Nearest-location: the individual sample value.
-    T value = T(0);
-    unsigned count = 0;
+    T value = Foam::pTraits<T>::zero;
+    unsigned int count = 0;
     Real distance_squared = 0.;
     dof_id_type entity_id = 0;
   };
 
-  virtual std::vector<Candidate> evaluateLocal(const Point & point) const = 0;
+  LibMeshSourceField<T> _source;
 
-  /// Maintain an element-count-weighted FE average from incoming local sums.
-  /// Nearest-location overrides this to retain the globally nearest samples.
-  virtual void accumulateContribution(std::vector<Candidate> & results,
-                                      const Candidate & candidate) const;
+  static libMesh::MeshBase & getSourceMesh(FEProblemBase & problem, bool use_displaced);
+  virtual std::vector<EvaluationContribution> evaluateLocal(const Point & point) const = 0;
+  /// Combine incoming local sums into an element-count-weighted average.
+  virtual void accumulateContribution(std::vector<EvaluationContribution> & results,
+                                      const EvaluationContribution & contribution) const;
 
 private:
+  using PackedValue = std::array<Real, Foam::pTraits<T>::nComponents>;
+  using PackedContribution = std::tuple<PackedValue, unsigned int, Real, dof_id_type>;
+  static PackedContribution pack(const EvaluationContribution & contribution);
+  static EvaluationContribution unpack(const PackedContribution & response);
   const libMesh::Parallel::Communicator & _communicator;
 };
+
+extern template class LibMeshTransferEvaluator<Foam::scalar>;
+extern template class LibMeshTransferEvaluator<Foam::vector>;

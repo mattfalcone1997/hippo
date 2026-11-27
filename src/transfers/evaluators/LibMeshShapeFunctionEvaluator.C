@@ -1,66 +1,62 @@
 #include "LibMeshShapeFunctionEvaluator.h"
-#include "FEProblemBase.h"
-#include "MooseError.h"
-#include "MooseMesh.h"
-#include "MooseVariableFieldBase.h"
-#include "SystemBase.h"
 #include "libmesh/elem.h"
-#include "libmesh/fe_interface.h"
 #include "libmesh/system.h"
+#include "libmesh/mesh_base.h"
 #include "libmesh/variable.h"
 
 template <typename T>
 LibMeshShapeFunctionEvaluator<T>::LibMeshShapeFunctionEvaluator(
+    LibMeshSourceField<T> source,
     FEProblemBase & problem,
-    const VariableName & variable,
     bool use_displaced,
     const libMesh::Parallel::Communicator & communicator)
-  : LibMeshShapeFunctionEvaluator(getSourceVariable(problem, variable).sys().system(),
-                                  getSourceVariable(problem, variable).number(),
-                                  getSourceEquationSystems(problem, use_displaced),
-                                  communicator)
+  : LibMeshShapeFunctionEvaluator(source, getSourceMesh(problem, use_displaced), communicator)
 {
 }
 
 template <typename T>
 LibMeshShapeFunctionEvaluator<T>::LibMeshShapeFunctionEvaluator(
-    libMesh::System & source_system,
-    unsigned int variable_number,
-    libMesh::EquationSystems & equation_systems,
+    LibMeshSourceField<T> source,
+    libMesh::MeshBase & geometry,
     const libMesh::Parallel::Communicator & communicator)
-  : LibMeshTransferEvaluator<T>(communicator),
-    _source_processor_id(source_system.get_mesh().processor_id())
+  : LibMeshTransferEvaluator<T>(source, communicator),
+    _point_locator(geometry.sub_point_locator()),
+    _source_processor_id(source.system().get_mesh().processor_id())
 {
-  if (libMesh::FEInterface::field_type(source_system.variable_type(variable_number)) !=
-      libMesh::TYPE_SCALAR)
-    mooseError("The source must be a scalar field variable.");
-  _mesh_function = std::make_unique<libMesh::MeshFunction>(equation_systems,
-                                                           *source_system.current_local_solution,
-                                                           source_system.get_dof_map(),
-                                                           variable_number);
-  // An empty set means the variable is defined on every block.
-  const auto & subdomains = source_system.variable(variable_number).active_subdomains();
-  if (!subdomains.empty())
-  {
-    _mesh_function->set_subdomain_ids(&subdomains);
-  }
-  _mesh_function->init();
-  // Permit misses on individual ranks; the distributed evaluator errors on global misses.
-  _mesh_function->enable_out_of_mesh_mode(Foam::VGREAT);
+  _point_locator->enable_out_of_mesh_mode();
 }
 
 template <typename T>
-std::vector<typename LibMeshShapeFunctionEvaluator<T>::Candidate>
+std::vector<typename LibMeshShapeFunctionEvaluator<T>::EvaluationContribution>
 LibMeshShapeFunctionEvaluator<T>::evaluateLocal(const Point & point) const
 {
-  Candidate result;
-  for (const auto & [elem, value] : _mesh_function->discontinuous_value(point))
-    if (elem && elem->processor_id() == _source_processor_id)
-    {
-      result.value += value;
-      ++result.count;
-    }
-  return {result};
+  EvaluationContribution local_contribution;
+  for (const auto * elem : findCandidateElements(point))
+  {
+    // Only the owning rank contributes, so ghost elements are not counted twice.
+    if (!elem || elem->processor_id() != _source_processor_id)
+      continue;
+    if (!elem->contains_point(point))
+      continue;
+
+    // Interface points may belong to several elements. Keep their sum and count
+    // so the distributed average weights elements equally, rather than ranks.
+    local_contribution.value += _source.elementValue(*elem, point);
+    ++local_contribution.count;
+  }
+  return {local_contribution};
+}
+
+template <typename T>
+std::set<const libMesh::Elem *>
+LibMeshShapeFunctionEvaluator<T>::findCandidateElements(const Point & point) const
+{
+  // An empty block restriction means the source variable is defined on every block.
+  const auto & source_blocks = _source.system().variable(_source.variable()).active_subdomains();
+  std::set<const libMesh::Elem *> candidate_elements;
+  (*_point_locator)(point, candidate_elements, source_blocks.empty() ? nullptr : &source_blocks);
+  return candidate_elements;
 }
 
 template class LibMeshShapeFunctionEvaluator<Foam::scalar>;
+template class LibMeshShapeFunctionEvaluator<Foam::vector>;

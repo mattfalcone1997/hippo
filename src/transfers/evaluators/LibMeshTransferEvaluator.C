@@ -1,39 +1,39 @@
-#include "fvCFD_moose.h"
 #include "LibMeshTransferEvaluator.h"
-#include "MooseError.h"
 #include "FEProblemBase.h"
 #include "DisplacedProblem.h"
-#include "MooseVariableFieldBase.h"
 #include "libmesh/equation_systems.h"
 #include "libmesh/parallel_algebra.h"
 #include <map>
 
 template <typename T>
-MooseVariableFieldBase &
-LibMeshTransferEvaluator<T>::getSourceVariable(FEProblemBase & problem,
-                                               const VariableName & variable)
-{
-  auto & source = problem.getVariable(
-      0, variable, Moose::VarKindType::VAR_ANY, Moose::VarFieldType::VAR_FIELD_ANY);
-  if (source.fieldType() != Moose::VarFieldType::VAR_FIELD_STANDARD)
-    mooseError("The source must be a scalar field variable.");
-  return source;
-}
-
-template <typename T>
-libMesh::EquationSystems &
-LibMeshTransferEvaluator<T>::getSourceEquationSystems(FEProblemBase & problem, bool use_displaced)
-{
-  if (use_displaced && !problem.getDisplacedProblem())
-    mooseError("No displaced problem to provide displaced source geometry.");
-  return use_displaced ? problem.getDisplacedProblem()->es() : problem.es();
-}
-
-template <typename T>
 libMesh::MeshBase &
 LibMeshTransferEvaluator<T>::getSourceMesh(FEProblemBase & problem, bool use_displaced)
 {
-  return getSourceEquationSystems(problem, use_displaced).get_mesh();
+  if (use_displaced && !problem.getDisplacedProblem())
+    mooseError("No displaced problem to provide displaced source geometry.");
+  auto & equations = use_displaced ? problem.getDisplacedProblem()->es() : problem.es();
+  return equations.get_mesh();
+}
+
+template <typename T>
+typename LibMeshTransferEvaluator<T>::PackedContribution
+LibMeshTransferEvaluator<T>::pack(const EvaluationContribution & contribution)
+{
+  PackedValue components;
+  for (unsigned int i = 0; i < components.size(); ++i)
+    components[i] = Foam::component(contribution.value, i);
+  return {components, contribution.count, contribution.distance_squared, contribution.entity_id};
+}
+
+template <typename T>
+typename LibMeshTransferEvaluator<T>::EvaluationContribution
+LibMeshTransferEvaluator<T>::unpack(const PackedContribution & response)
+{
+  const auto & [components, count, distance_squared, entity_id] = response;
+  T value = Foam::pTraits<T>::zero;
+  for (unsigned int i = 0; i < components.size(); ++i)
+    Foam::setComponent(value, i) = components[i];
+  return {value, count, distance_squared, entity_id};
 }
 
 template <typename T>
@@ -51,36 +51,33 @@ LibMeshTransferEvaluator<T>::evaluate(const std::vector<Point> & points,
     for (processor_id_type pid = 0; pid < _communicator.size(); ++pid)
       requests.emplace(pid, points);
 
-  // TIMPI already supports tuples; keep their positional layout confined to communication.
-  using Response = std::vector<typename Candidate::Tuple>;
-  std::vector<std::vector<Candidate>> results(points.size());
-  auto gather = [&](processor_id_type /*pid*/,
+  using PointContributions = std::vector<PackedContribution>;
+  std::vector<std::vector<EvaluationContribution>> results(points.size());
+  auto gather = [&](processor_id_type,
                     const std::vector<Point> & incoming_points,
-                    std::vector<Response> & values)
+                    std::vector<PointContributions> & responses)
   {
-    values.resize(incoming_points.size());
+    responses.resize(incoming_points.size());
     for (std::size_t i = 0; i < incoming_points.size(); ++i)
     {
-      for (const auto & candidate : evaluateLocal(incoming_points[i]))
-        if (candidate.count)
-          values[i].push_back(candidate.asTuple());
+      for (const auto & contribution : evaluateLocal(incoming_points[i]))
+        if (contribution.count)
+          responses[i].push_back(pack(contribution));
     }
   };
-
-  auto accumulate = [&](processor_id_type /*pid*/,
-                        const std::vector<Point> & /*outgoing_points*/,
-                        const std::vector<Response> & values)
+  auto accumulate = [&](processor_id_type,
+                        const std::vector<Point> &,
+                        const std::vector<PointContributions> & responses)
   {
-    for (std::size_t i = 0; i < values.size(); ++i)
-      for (const auto & value : values[i])
-        accumulateContribution(results[i], Candidate::fromTuple(value));
+    for (std::size_t i = 0; i < responses.size(); ++i)
+      for (const auto & response : responses[i])
+        accumulateContribution(results[i], unpack(response));
   };
 
-  Response * dummy = nullptr;
+  PointContributions * dummy = nullptr;
   libMesh::Parallel::pull_parallel_vector_data(_communicator, requests, gather, accumulate, dummy);
 
-  // A local miss is valid until every source rank has answered. Synchronize failure
-  // before returning so ranks with no missing points cannot start the next lookup.
+  // Synchronize misses before any rank can start another collective evaluation.
   std::size_t missing_index = results.size();
   for (std::size_t i = 0; i < results.size(); ++i)
     if (results[i].empty())
@@ -93,7 +90,6 @@ LibMeshTransferEvaluator<T>::evaluate(const std::vector<Point> & points,
   if (missing)
   {
     if (missing_index != results.size())
-    {
       mooseError("No source sample contributed to source-frame point ",
                  points[missing_index],
                  " (local request ",
@@ -101,33 +97,33 @@ LibMeshTransferEvaluator<T>::evaluate(const std::vector<Point> & points,
                  ", rank ",
                  _communicator.rank(),
                  ").");
-    }
     mooseError("No source sample contributed to a requested point on another rank.");
   }
 
   for (std::size_t i = 0; i < results.size(); ++i)
   {
-    T value = T(0);
-    for (const auto & candidate : results[i])
-      value += candidate.value;
+    T value = Foam::pTraits<T>::zero;
+    for (const auto & contribution : results[i])
+      value += contribution.value;
     destination[i] = value / results[i].size();
   }
 }
 
 template <typename T>
 void
-LibMeshTransferEvaluator<T>::accumulateContribution(std::vector<Candidate> & results,
-                                                    const Candidate & candidate) const
+LibMeshTransferEvaluator<T>::accumulateContribution(
+    std::vector<EvaluationContribution> & results,
+    const EvaluationContribution & contribution) const
 {
-  if (!candidate.count)
+  if (!contribution.count)
     return;
-
   if (results.empty())
     results.emplace_back();
   auto & result = results.front();
-  const auto total_count = result.count + candidate.count;
-  result.value = (result.value * result.count + candidate.value) / total_count;
-  result.count = total_count;
+  const auto count = result.count + contribution.count;
+  result.value = (result.value * result.count + contribution.value) / count;
+  result.count = count;
 }
 
 template class LibMeshTransferEvaluator<Foam::scalar>;
+template class LibMeshTransferEvaluator<Foam::vector>;

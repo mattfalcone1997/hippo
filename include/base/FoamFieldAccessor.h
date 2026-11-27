@@ -40,6 +40,12 @@ public:
   /// Whether internal storage was supplied, including a valid zero-length field.
   bool hasInternalField() const { return _internal_field.has_value(); }
 
+  /// Whether the boundary storage contains a given key
+  bool hasBoundaryField(const std::string & boundary) const
+  {
+    return _boundary_data.find(boundary) != _boundary_data.end();
+  }
+
   /// Return writable internal values; report an error if no internal field was supplied.
   Field & internalField();
   /// Return values for an exposed patch name; report an error if that name is absent.

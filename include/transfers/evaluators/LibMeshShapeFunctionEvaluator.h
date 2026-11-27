@@ -1,43 +1,38 @@
 #pragma once
 
-#include "fvCFD_moose.h"
 #include "LibMeshTransferEvaluator.h"
-#include "libmesh/mesh_function.h"
+#include "libmesh/point_locator_base.h"
 #include <memory>
+#include <set>
 
-class FEProblemBase;
-namespace libMesh
-{
-class System;
-}
-
-/// Evaluate scalar FE fields using locally owned elements, including discontinuous traces.
+/// Locate containing owned elements and average their reconstructed field values.
 template <typename T>
 class LibMeshShapeFunctionEvaluator : public LibMeshTransferEvaluator<T>
 {
 public:
-  /// The source problem and its solution must outlive this evaluator.
-  LibMeshShapeFunctionEvaluator(FEProblemBase & problem,
-                                const VariableName & variable,
+  LibMeshShapeFunctionEvaluator(LibMeshSourceField<T> source,
+                                FEProblemBase & problem,
                                 bool use_displaced,
                                 const libMesh::Parallel::Communicator & communicator);
-
-  /// Direct libMesh entry point. All borrowed dependencies must outlive the evaluator.
-  /// Geometry must have matching entity IDs, topology, and variable DOF numbering.
-  LibMeshShapeFunctionEvaluator(libMesh::System & system,
-                                unsigned int variable_number,
-                                libMesh::EquationSystems & geometry,
+  /// Own the reader, borrowing its source system and matching geometry for the evaluator lifetime.
+  LibMeshShapeFunctionEvaluator(LibMeshSourceField<T> source,
+                                libMesh::MeshBase & geometry,
                                 const libMesh::Parallel::Communicator & communicator);
 
 protected:
-  using LibMeshTransferEvaluator<T>::getSourceVariable;
-  using LibMeshTransferEvaluator<T>::getSourceEquationSystems;
-  using Candidate = typename LibMeshTransferEvaluator<T>::Candidate;
-  std::vector<Candidate> evaluateLocal(const Point & point) const override;
+  using EvaluatorBase = LibMeshTransferEvaluator<T>;
+  using EvaluatorBase::_source;
+  using EvaluatorBase::getSourceMesh;
+  using typename EvaluatorBase::EvaluationContribution;
+  std::vector<EvaluationContribution> evaluateLocal(const Point & point) const override;
 
 private:
-  std::unique_ptr<libMesh::MeshFunction> _mesh_function;
+  /// Query the locator within the source variable's active blocks.
+  std::set<const libMesh::Elem *> findCandidateElements(const Point & point) const;
+
+  std::unique_ptr<libMesh::PointLocatorBase> _point_locator;
   const processor_id_type _source_processor_id;
 };
 
 extern template class LibMeshShapeFunctionEvaluator<Foam::scalar>;
+extern template class LibMeshShapeFunctionEvaluator<Foam::vector>;
