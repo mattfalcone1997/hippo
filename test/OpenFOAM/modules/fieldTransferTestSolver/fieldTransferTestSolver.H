@@ -11,6 +11,7 @@ namespace solvers
 class fieldTransferTestSolver : public baseTestSolver
 {
   volScalarField _transfer_field;
+  volVectorField _transfer_vector;
 
 public:
   TypeName("fieldTransferTest");

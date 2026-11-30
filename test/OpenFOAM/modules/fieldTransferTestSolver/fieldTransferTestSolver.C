@@ -13,7 +13,14 @@ fieldTransferTestSolver::fieldTransferTestSolver(fvMesh & mesh)
     _transfer_field(
         IOobject(
             "transferField", mesh.time().name(), mesh, IOobject::MUST_READ, IOobject::AUTO_WRITE),
-        mesh)
+        mesh),
+    _transfer_vector(IOobject("transferVector",
+                              mesh.time().name(),
+                              mesh,
+                              IOobject::READ_IF_PRESENT,
+                              IOobject::AUTO_WRITE),
+                     mesh,
+                     dimensionedVector("zero", dimless, vector::zero))
 {
   read();
 }
