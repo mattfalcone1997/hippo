@@ -266,9 +266,9 @@ TEST_F(LibMeshEvaluatorTest, EmptyRequestsAndInvalidDestinationSizes)
   auto shape = source.getShapeEvaluator();
   auto nearest = source.getNearestEvaluator();
 
-  std::set<Evaluator *> evaluators{static_cast<Evaluator *>(shape.get()),
-                                   static_cast<Evaluator *>(nearest.get())};
-  for (const Evaluator * evaluator : evaluators)
+  std::set<ScalarEvaluator *> evaluators{static_cast<ScalarEvaluator *>(shape.get()),
+                                         static_cast<ScalarEvaluator *>(nearest.get())};
+  for (const ScalarEvaluator * evaluator : evaluators)
   {
     // Check empty points and fields does nothing
     Foam::Field<Foam::scalar> empty;
@@ -307,4 +307,75 @@ TEST_F(LibMeshEvaluatorTest, MissingSourcesRaiseErrors)
                 "No source sample contributed");
   }
 }
+
+TEST_F(LibMeshEvaluatorTest, VectorShapeAndNearestSampling)
+{
+  EvaluatorTestMesh source(comm, GeomType::Square, libMesh::FIRST, libMesh::LAGRANGE_VEC);
+  const auto value = [](const Point & p)
+  { return Foam::vector(1. + 2. * p(0) + 3. * p(1), -4. + p(0) - 2. * p(1), 0.); };
+  source.projectVector(value);
+  const std::vector<Point> points{Point(0.3, 0.4), Point(1., 1.)};
+  expectVectorValues(
+      *source.getShapeEvaluator<Foam::vector>(), points, {value(points[0]), value(points[1])});
+  // The 2-D vector has two physical components, the OpenFOAM z component is zero.
+  expectVectorValues(
+      *source.getNearestEvaluator<Foam::vector>(), {points[0]}, {value(Point(0., 0.))});
+  expectVectorValues(*source.getNearestEvaluator<Foam::vector>("centroids"),
+                     {points[0]},
+                     {value(Point(0.5, 0.5))});
+  expectVectorValues(*source.getNearestEvaluator<Foam::vector>("centroids", 4),
+                     {Point(1., 1.)},
+                     {value(Point(1., 1.))});
+}
+
+TEST_F(LibMeshEvaluatorTest, VectorCentroidsUseRefinedPolynomial)
+{
+  EvaluatorTestMesh source(comm, GeomType::Square, libMesh::FIRST, libMesh::LAGRANGE_VEC, false, 1);
+
+  // One level of p-refinement makes this quadratic field exactly representable.
+  const auto value = [](const Point & p)
+  { return Foam::vector(p(0) * p(0) + 2. * p(1), 3. * p(0) - p(1) * p(1), 0.); };
+  source.projectVector(value);
+
+  // Quadratic terms distinguish FE evaluation at the centroid from vertex averaging.
+  expectVectorValues(*source.getNearestEvaluator<Foam::vector>("centroids"),
+                     {Point(0.4, 0.3)},
+                     {value(Point(0.5, 0.5))});
+  expectVectorValues(
+      *source.getShapeEvaluator<Foam::vector>(), {Point(0.2, 0.3)}, {value(Point(0.2, 0.3))});
+  expectError([&]() { source.getNearestEvaluator<Foam::vector>("nodes"); }, "p-refined");
+}
+
+TEST_F(LibMeshEvaluatorTest, NonNodalVectorUsesCentroids)
+{
+  // L2_LAGRANGE_VEC is discontinuous, adjacent elements can have different values at a shared
+  // node, so node sampling is rejected.
+  EvaluatorTestMesh source(comm, GeomType::Square, libMesh::FIRST, libMesh::L2_LAGRANGE_VEC);
+  const auto value = [](const Point & p) { return Foam::vector(1. + 2. * p(0), 3. - p(1), 0.); };
+  source.projectVector(value);
+
+  const std::vector<Point> points{Point(0.2, 0.3)};
+  expectVectorValues(*source.getShapeEvaluator<Foam::vector>(), points, {value(points[0])});
+  // For this discontinuous family, variable_default selects centroid sampling.
+  expectVectorValues(
+      *source.getNearestEvaluator<Foam::vector>("centroids"), points, {value(Point(0.5, 0.5))});
+  expectVectorValues(*source.getNearestEvaluator<Foam::vector>(), points, {value(Point(0.5, 0.5))});
+
+  expectError([&]() { source.getNearestEvaluator<Foam::vector>("nodes"); }, "discontinuous");
+}
+
+TEST_F(LibMeshEvaluatorTest, VectorShapeUsesDisplacedGeometry)
+{
+  EvaluatorTestMesh source(comm, GeomType::Square, libMesh::FIRST, libMesh::LAGRANGE_VEC);
+  EvaluatorTestMesh geometry(comm, GeomType::Square, libMesh::FIRST, libMesh::LAGRANGE_VEC);
+  for (auto * node : geometry.mesh.node_ptr_range())
+    (*node)(0) += 10.;
+  const auto value = [](const Point & p) { return Foam::vector(1. + p(0), 2. + p(1), 0.); };
+  source.projectVector(value);
+  LibMeshShapeFunctionEvaluator<Foam::vector> shape(
+      LibMeshSourceField<Foam::vector>(source.system, source.variable), geometry.mesh, comm);
+  // Search and evaluate on displaced geometry, using DOFs from the original source mesh.
+  expectVectorValues(shape, {Point(10.3, 0.4)}, {value(Point(0.3, 0.4))});
+}
+
 } // namespace EvaluatorTest

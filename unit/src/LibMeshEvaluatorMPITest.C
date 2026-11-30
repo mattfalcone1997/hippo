@@ -269,4 +269,38 @@ TEST_F(LibMeshEvaluatorMPITest, GloballyEmptySamplesErrorOnEveryRank)
   Foam::Field<Foam::scalar> field(points.size(), -99.);
   expectError([&]() { evaluator->evaluate(points, field); }, "No source sample contributed");
 }
+
+TEST_F(LibMeshEvaluatorMPITest, VectorValuesAcrossRanks)
+{
+  REQUIRE_MPI_RANKS(2);
+  for (const auto ownership :
+       {Ownership::ThreeOnRankZero, Ownership::ThreeOnRankOne, Ownership::AllOnRankZero})
+  {
+    EvaluatorTestMesh source(
+        comm, GeomType::Square, libMesh::FIRST, libMesh::LAGRANGE_VEC, false, 0, ownership);
+    const auto value = [](const Point & p)
+    { return Foam::vector(1. + 2. * p(0) + 3. * p(1), -4. + p(0) - 2. * p(1), 0.); };
+    source.projectVector(value);
+
+    // Only rank 1 requests values, including when it owns no source elements.
+    const auto points = comm.rank() == 1 ? std::vector<Point>{Point(1., 1.)} : std::vector<Point>{};
+    const auto expected = comm.rank() == 1 ? std::vector<Foam::vector>{value(Point(1., 1.))}
+                                           : std::vector<Foam::vector>{};
+    expectVectorValues(*source.getShapeEvaluator<Foam::vector>(), points, expected);
+    expectVectorValues(*source.getNearestEvaluator<Foam::vector>("nodes"), points, expected);
+
+    // The four centroids are symmetric about the query point, so their average value
+    // equals the value at that point for this linear field.
+    expectVectorValues(*source.getNearestEvaluator<Foam::vector>("centroids", 4), points, expected);
+
+    // All four centroids tie, num_nearest_points = 2 retains elements 0 and 1
+    // regardless of their owners.
+    const auto two_expected =
+        comm.rank() == 1
+            ? std::vector<Foam::vector>{(value(Point(0.5, 0.5)) + value(Point(1.5, 0.5))) / 2.}
+            : std::vector<Foam::vector>{};
+    expectVectorValues(
+        *source.getNearestEvaluator<Foam::vector>("centroids", 2), points, two_expected);
+  }
+}
 } // namespace EvaluatorTest

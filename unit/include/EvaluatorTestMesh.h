@@ -1,5 +1,6 @@
 #pragma once
 
+#include "VectorProjectionAdapters.h"
 #include "LibMeshNearestLocationEvaluator.h"
 #include "LibMeshShapeFunctionEvaluator.h"
 #include "MooseEnum.h"
@@ -7,6 +8,7 @@
 #include "libmesh/elem.h"
 #include "libmesh/equation_systems.h"
 #include "libmesh/explicit_system.h"
+#include "libmesh/generic_projector.h"
 #include "libmesh/mesh_generation.h"
 #include "libmesh/numeric_vector.h"
 #include "libmesh/parameters.h"
@@ -19,9 +21,6 @@
 
 namespace EvaluatorTest
 {
-using ShapeEvaluator = LibMeshShapeFunctionEvaluator<Foam::scalar>;
-using NearestEvaluator = LibMeshNearestLocationEvaluator<Foam::scalar>;
-
 enum class GeomType
 {
   Square,
@@ -43,7 +42,6 @@ struct EvaluatorTestMesh
   libMesh::EquationSystems equations;
   libMesh::ExplicitSystem & system;
   unsigned int variable;
-  bool nodal;
 
   EvaluatorTestMesh(const libMesh::Parallel::Communicator & communicator,
                     GeomType geom_type,
@@ -56,11 +54,10 @@ struct EvaluatorTestMesh
     : comm(communicator),
       mesh(comm, geom_type == GeomType::Line ? 1 : 2),
       equations(mesh),
-      system(equations.add_system<libMesh::ExplicitSystem>("source")),
-      nodal(family == libMesh::LAGRANGE)
+      system(equations.add_system<libMesh::ExplicitSystem>("source"))
   {
     auto element_order = order;
-    if (family == libMesh::LAGRANGE)
+    if (family == libMesh::LAGRANGE || family == libMesh::LAGRANGE_VEC)
     {
       // Lagrange p-refinement requires geometry nodes for the increased order.
       element_order = static_cast<libMesh::Order>(order + p_level);
@@ -93,16 +90,36 @@ struct EvaluatorTestMesh
 
   void project(const std::function<Real(const Point &)> & source_value)
   {
-    using SourceFunction = std::function<Real(const Point &)>;
+    using ScalarFunction = std::function<Real(const Point &)>;
     // Projection is synchronous; the callback borrows the function for this call only.
     libMesh::Parameters parameters;
-    parameters.set<const SourceFunction *>("source_value") = &source_value;
+    parameters.set<const ScalarFunction *>("source_value") = &source_value;
     const auto value = [](const Point & point,
                           const libMesh::Parameters & parameters,
                           const std::string &,
                           const std::string &) -> libMesh::Number
-    { return (*parameters.get<const SourceFunction *>("source_value"))(point); };
+    { return (*parameters.get<const ScalarFunction *>("source_value"))(point); };
     system.project_solution(value, nullptr, parameters);
+    system.solution->close();
+    system.update();
+  }
+
+  void projectVector(const std::function<Foam::vector(const Point &)> & source_value)
+  {
+    // System::project_solution uses a scalar projector, even for vector variables.
+    // Supply vector values to GenericProjector so each component and vector basis is preserved.
+    VectorFunction function(source_value, mesh.mesh_dimension());
+    VectorProjectionValues values(function);
+    libMesh::VectorSetAction<libMesh::Number> setter(*system.solution);
+    const std::vector<unsigned int> variables{variable};
+    libMesh::GenericProjector<VectorProjectionValues,
+                              libMesh::FEMFunctionWrapper<libMesh::Tensor>,
+                              libMesh::VectorValue<libMesh::Number>,
+                              libMesh::VectorSetAction<libMesh::Number>>
+        projector(system, values, nullptr, setter, variables);
+    system.solution->zero();
+    projector.project(libMesh::ConstElemRange(mesh.active_local_elements_begin(),
+                                              mesh.active_local_elements_end()));
     system.solution->close();
     system.update();
   }
@@ -125,25 +142,27 @@ struct EvaluatorTestMesh
     system.update();
   }
 
-  std::unique_ptr<ShapeEvaluator> getShapeEvaluator(libMesh::EquationSystems * geometry = nullptr)
+  template <typename T = Foam::scalar>
+  std::unique_ptr<LibMeshShapeFunctionEvaluator<T>>
+  getShapeEvaluator(libMesh::EquationSystems * geometry = nullptr)
   {
-    return std::make_unique<ShapeEvaluator>(
-        system, variable, geometry ? *geometry : equations, comm);
+    return std::make_unique<LibMeshShapeFunctionEvaluator<T>>(
+        LibMeshSourceField<T>(system, variable), geometry ? geometry->get_mesh() : mesh, comm);
   }
 
-  std::unique_ptr<NearestEvaluator>
+  template <typename T = Foam::scalar>
+  std::unique_ptr<LibMeshNearestLocationEvaluator<T>>
   getNearestEvaluator(const std::string & mode = "variable_default",
                       unsigned int num_nearest_points = 1,
                       libMesh::MeshBase * geometry = nullptr)
   {
-    return std::make_unique<NearestEvaluator>(system,
-                                              variable,
-                                              geometry ? *geometry : mesh,
-                                              comm,
-                                              MooseEnum("nodes centroids variable_default", mode),
-                                              nodal,
-                                              4,
-                                              num_nearest_points);
+    return std::make_unique<LibMeshNearestLocationEvaluator<T>>(
+        LibMeshSourceField<T>(system, variable),
+        geometry ? *geometry : mesh,
+        comm,
+        MooseEnum("nodes centroids variable_default", mode),
+        4,
+        num_nearest_points);
   }
 
 private:

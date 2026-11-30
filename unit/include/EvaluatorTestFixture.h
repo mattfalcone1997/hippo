@@ -12,7 +12,7 @@
 namespace EvaluatorTest
 {
 using HippoTest::expectError;
-using Evaluator = LibMeshTransferEvaluator<Foam::scalar>;
+using ScalarEvaluator = LibMeshTransferEvaluator<Foam::scalar>;
 
 /// Reference for queries with a unique nearest sample; scan independently of the KD-tree.
 inline Real
@@ -54,7 +54,7 @@ expectedNearestCentroidValue(const libMesh::MeshBase & mesh,
 }
 
 inline void
-expectValues(const Evaluator & evaluator,
+expectValues(const ScalarEvaluator & evaluator,
              const std::vector<Point> & points,
              const std::vector<Real> & expected)
 {
@@ -63,6 +63,20 @@ expectValues(const Evaluator & evaluator,
   EXPECT_EQ(static_cast<std::size_t>(field.size()), expected.size());
   for (std::size_t i = 0; i < expected.size(); ++i)
     EXPECT_NEAR(field[i], expected[i], 1e-10) << "request " << i;
+}
+
+inline void
+expectVectorValues(const LibMeshTransferEvaluator<Foam::vector> & evaluator,
+                   const std::vector<Point> & points,
+                   const std::vector<Foam::vector> & expected)
+{
+  Foam::Field<Foam::vector> field(points.size(), Foam::vector(-999., -999., -999.));
+  evaluator.evaluate(points, field);
+  ASSERT_EQ(static_cast<std::size_t>(field.size()), expected.size());
+  for (std::size_t i = 0; i < expected.size(); ++i)
+    for (unsigned int component = 0; component < 3; ++component)
+      EXPECT_NEAR(field[i][component], expected[i][component], 1e-10)
+          << "request " << i << ", component " << component;
 }
 
 class SerialFixture : public HippoTest::ErrorFixture
