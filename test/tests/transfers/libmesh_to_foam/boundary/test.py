@@ -1,6 +1,5 @@
 """Check native transfer output against independently constructed source samples."""
 
-from itertools import product
 import unittest
 
 import fluidfoam as ff
@@ -51,12 +50,15 @@ class TestTransfer(unittest.TestCase):
         x = (0.0, 1.0)
         y = np.linspace(0.0, 1.0, 4)
         z = np.linspace(0.0, 1.0, 3)
-        samples = np.array(list(product(x, y, z)))
+        samples = np.array([(px, py, pz) for px in x for py in y for pz in z])
 
         def expected_value(points, time):
             # The child face centers have unique nearest parent nodes.
-            distances = np.sum((points[:, None, :] - samples[None, :, :]) ** 2, axis=2)
-            nearest = samples[np.argmin(distances, axis=1)]
+            nearest_samples = []
+            for point in points:
+                squared_distances = np.sum((samples - point) ** 2, axis=1)
+                nearest_samples.append(samples[np.argmin(squared_distances)])
+            nearest = np.array(nearest_samples)
             return source_value(nearest, time)
 
         self.check_target_boundaries(expected_value)
@@ -67,15 +69,16 @@ class TestTransfer(unittest.TestCase):
         # centroid will be in the middle of the element
         y = (np.arange(3) + 0.5) / 3  # (0.5 1.5 2.5)/3 unit length split in 3
         z = (np.arange(2) + 0.5) / 2  # (0.5 1.5)/2 unit length split in 2
-        samples = np.array(list(product(x, y, z)))
+        samples = np.array([(px, py, pz) for px in x for py in y for pz in z])
 
         def expected_value(points, time):
             # No tie crosses the two-sample cutoff for this mesh pair. Averaging these
             # centroids differs from both nearest-one sampling and interpolation.
-            distances = np.sum((points[:, None, :] - samples[None, :, :]) ** 2, axis=2)
-            nearest_two = samples[np.argsort(distances, axis=1)[:, :2]]
-
-            # evaluate at closest 2
-            return np.mean(source_value(nearest_two, time), axis=1)
+            expected = []
+            for point in points:
+                squared_distances = np.sum((samples - point) ** 2, axis=1)
+                nearest_two = samples[np.argsort(squared_distances)[:2]]
+                expected.append(np.mean(source_value(nearest_two, time)))
+            return np.array(expected)
 
         self.check_target_boundaries(expected_value)

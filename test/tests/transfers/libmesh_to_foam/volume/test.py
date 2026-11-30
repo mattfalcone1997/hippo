@@ -1,6 +1,5 @@
 """Check native transfer output against independently constructed source samples."""
 
-from itertools import product
 import unittest
 
 import fluidfoam as ff
@@ -66,19 +65,19 @@ class TestTransfer(unittest.TestCase):
 
     def test_volume_nearest_nodes(self):
         # The 3 x 4 x 3 source grid gives unique nearest nodes at 4 x 3 x 2 target cell centres.
+        x_nodes = np.linspace(0, 1, 4)
+        y_nodes = np.linspace(0, 1, 5)
+        z_nodes = np.linspace(0, 1, 4)
         samples = np.array(
-            list(
-                product(
-                    np.linspace(0.0, 1.0, 4),
-                    np.linspace(0.0, 1.0, 5),
-                    np.linspace(0.0, 1.0, 4),
-                )
-            )
+            [(x, y, z) for x in x_nodes for y in y_nodes for z in z_nodes]
         )
 
         def expected_value(points, time):
-            distances = np.sum((points[:, None, :] - samples[None, :, :]) ** 2, axis=2)
-            nearest = samples[np.argmin(distances, axis=1)]
+            nearest_samples = []
+            for point in points:
+                squared_distances = np.sum((samples - point) ** 2, axis=1)
+                nearest_samples.append(samples[np.argmin(squared_distances)])
+            nearest = np.array(nearest_samples)
             return source_value(nearest, time)
 
         self.check_internal_values(expected_value)
