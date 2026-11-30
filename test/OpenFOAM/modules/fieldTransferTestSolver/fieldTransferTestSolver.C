@@ -20,7 +20,7 @@ fieldTransferTestSolver::fieldTransferTestSolver(fvMesh & mesh)
                               IOobject::READ_IF_PRESENT,
                               IOobject::AUTO_WRITE),
                      mesh,
-                     dimensionedVector("zero", dimless, vector::zero))
+                     dimensionedVector("zero", dimVelocity, vector::zero))
 {
   read();
 }

@@ -16,7 +16,8 @@ deltaT              1;
 adjustTimeStep      no;
 writeControl        timeStep;
 writeInterval       1;
-writeFormat         ascii;
+// FluidFoam cannot parse compact ASCII vector lists on small patches.
+writeFormat         binary;
 writePrecision      17;
 writeCompression    off;
 timeFormat          general;
