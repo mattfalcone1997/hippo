@@ -64,6 +64,18 @@ The destination must provide a `FoamProblem` and the configured field accessor
 and patches. The child instance, its rank allocation, and its field accessor
 must remain fixed after setup.
 
+`libmesh_variable` names a single source field. Its MOOSE field type automatically
+selects scalar or vector transfer, and the destination accessor must have that
+same type. Native vector fields use libMesh vector shape functions for shape and
+centroid evaluation, including the physical mappings for Nédélec and Raviart–Thomas
+fields. Array variables are rejected. No separate type parameter or
+list of scalar component variables is required.
+
+Vector values use x/y/z component order, with absent lower-dimensional components
+set to zero. Only sampling coordinates are transformed between app frames,
+components must already be expressed in the destination basis. Vector transfers
+can target vector `FoamVariable` accessors, vector FoamBC objects are not yet supported.
+
 When `foam_boundaries` is omitted, transfers use all boundaries exposed by the
 receiving accessor. An explicit list selects only those patches, and an explicitly
 empty list transfers no boundary values. A partial accessor therefore defaults to
@@ -105,7 +117,7 @@ source_type = centroids
 
 `source_type` defaults to `variable_default` for nearest-location evaluation and
 cannot be explicitly set for shape-function evaluation. Choose `nodes` for first- or second-order Lagrange nodal
-samples, or `centroids` for samples at element vertex averages. All centroid samples use element-local FE evaluation at the vertex average,
+samples (`LAGRANGE` or `LAGRANGE_VEC`), or `centroids` for samples at element vertex averages. All centroid samples use element-local FE evaluation at the vertex average,
 including constant fields and p-refined elements. Node sampling rejects p-refined
 source meshes; choose `source_type = centroids` for those meshes.
 The default `source_type = variable_default` uses nodes for nodal variables and
@@ -124,6 +136,26 @@ per-rank averaging and lowest-rank tie-break. MOOSE's optional `search_value_con
 diagnostics are not implemented here. Targets outside the source mesh receive a
 nearest-location value; no eligible sample produces an error.
 
+The typed pipeline separates three responsibilities. `LibMeshSourceField<T>`
+borrows the source system and reconstructs scalar or vector values. It has no
+search, communication, or destination state. `LibMeshTransferEvaluator<T>` owns
+its reader and handles source searches, typed MPI exchange, contribution
+accumulation, and direct writes into a supplied `Foam::Field<T>`.
+
+Shape evaluation sends one local sum per source rank and combines contributions
+by element count. Nearest evaluation owns global sample selection, distance and
+entity-ID tie-breaking, and equal-weight averaging. The evaluator’s nested
+`EvaluationContribution` stores typed values, with MPI conversion confined to response packing. Scalar
+responses carry one value component and vector responses carry three.
+
+`LibMeshToFoamTransfer<T>` owns the evaluator and borrows its matching destination
+accessor. It exposes a fixed storage layout and delegates internal/boundary
+operations, with empty fields on ranks without the requested destination. It
+contains no mesh coordinates or search logic. The MultiApp transfer selects this
+connection once from the source type and retains destination point determination,
+coordinate transforms, validation, and collective ordering. There is no mutable
+selected-destination state or callback from a source reader into an evaluator.
+
 The evaluator builds its source KD-tree once and reads the current solution only
 for the selected local samples in each query. These
 reads are local; the source solution must already be synchronized before transfer
@@ -134,9 +166,10 @@ positions are supported when fixed; moving-mesh cache invalidation is not implem
 ## Evaluator unit tests
 
 The evaluator tests construct real libMesh meshes and equation systems; no OpenFOAM
-case or MOOSE input file is needed. Both evaluators also expose direct libMesh
-constructors for these fixtures, while their MOOSE constructors retain variable
-lookup and displaced-mesh selection.
+case or MOOSE input file is needed. Both evaluators accept typed source
+readers and expose direct libMesh constructors for these fixtures. Source readers
+handle variable lookup, while evaluators retain displaced-mesh selection. Test
+buffers are passed directly to evaluation calls.
 
 After building the unit executable, run from the repository root:
 
