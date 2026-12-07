@@ -5,7 +5,6 @@
 #include "LibMeshNearestLocationEvaluator.h"
 #include "MooseEnum.h"
 #include "MooseError.h"
-#include "MultiApp.h"
 #include "Registry.h"
 #include "MooseVariableFieldBase.h"
 #include <memory>
@@ -183,32 +182,19 @@ MultiApplibMeshToFoamTransfer::transferValues()
 void
 MultiApplibMeshToFoamTransfer::execute()
 {
-  getAppInfo();
+  prepareApplications();
 
   if (_current_direction != TO_MULTIAPP)
     mooseError("MultiApplibMeshToFoamTransfer currently supports only parent-to-child transfers.");
-
-  auto multi_app = getToMultiApp();
-  if (multi_app->numGlobalApps() != 1)
-    paramError("to_multi_app",
-               "MultiApplibMeshToFoamTransfer requires exactly one child instance in the selected "
-               "MultiApp; received ",
-               multi_app->numGlobalApps(),
-               ".");
-
-  setActiveFromProblem(multi_app->problemBase(), 0);
-  const bool has_destination = multi_app->hasLocalApp(0);
-  if (has_destination)
-    setActiveToProblem(multi_app->appProblemBase(0), 0);
 
   if (!_mapping_built)
   {
     const auto & source = getActiveFromProblem().getVariable(
         0, _libmesh_var_name, Moose::VarKindType::VAR_ANY, Moose::VarFieldType::VAR_FIELD_ANY);
     if (source.fieldType() == Moose::VarFieldType::VAR_FIELD_VECTOR)
-      initializeTransfer<Foam::vector>(has_destination);
+      initializeTransfer<Foam::vector>();
     else if (source.fieldType() == Moose::VarFieldType::VAR_FIELD_STANDARD)
-      initializeTransfer<Foam::scalar>(has_destination);
+      initializeTransfer<Foam::scalar>();
     else
       paramError("libmesh_variable", "Transfers support scalar and vector fields only.");
 
@@ -221,7 +207,7 @@ MultiApplibMeshToFoamTransfer::execute()
 
 template <typename T>
 void
-MultiApplibMeshToFoamTransfer::initializeTransfer(bool has_destination)
+MultiApplibMeshToFoamTransfer::initializeTransfer()
 {
   LibMeshSourceField<T> source(getActiveFromProblem(), _libmesh_var_name);
   std::unique_ptr<LibMeshTransferEvaluator<T>> evaluator;
@@ -237,7 +223,7 @@ MultiApplibMeshToFoamTransfer::initializeTransfer(bool has_destination)
     evaluator = std::make_unique<LibMeshShapeFunctionEvaluator<T>>(
         source, getActiveFromProblem(), _displaced_source_mesh, comm());
 
-  auto * accessor = has_destination
+  auto * accessor = hasActiveToProblem()
                         ? &foamProblem(getActiveToProblem()).getFieldAccessor<T>(_foam_var_name)
                         : nullptr;
   _transfer = std::make_unique<LibMeshToFoamTransfer<T>>(std::move(evaluator), accessor);

@@ -19,7 +19,7 @@ public:
 
 private:
   template <typename T>
-  void initializeTransfer(bool has_destination);
+  void initializeTransfer();
   void validateVolumeDestination();
   void buildTransferMapping();
   /// Convert an OpenFOAM destination point and map it into the active source frame.
