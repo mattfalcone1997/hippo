@@ -54,36 +54,6 @@ LibMeshToFoamTransfer<T>::initialSetup(const MultiAppCoordTransform & source_tra
   std::vector<std::string> local_boundaries;
   if (_accessor)
   {
-    // Validate the requested patches, defaulting to all boundaries exposed by the accessor.
-    local_boundaries = _boundaries ? *_boundaries : _accessor->get().boundaryNames();
-    const auto & patches = _local_destination->get().mesh().fvMesh().boundary();
-    std::set<std::string> seen;
-    for (const auto & boundary : local_boundaries)
-    {
-      const auto patch_id = patches.findIndex(boundary);
-      if (!seen.insert(boundary).second)
-        mooseError("foam_boundaries: Patch '", boundary, "' is specified more than once.");
-
-      if (patch_id < 0)
-        mooseError("foam_boundaries: Unknown OpenFOAM patch '", boundary, "'.");
-
-      // An accessor may not have a boundary that is present in OpenFOAM
-      if (!_accessor->get().hasBoundaryField(boundary))
-        mooseError("foam_boundaries: Receiving accessor '",
-                   _field_name,
-                   "' has no boundary field '",
-                   boundary,
-                   "'.");
-
-      if (patches[patch_id].size() != _accessor->get().boundaryField(boundary).size())
-        mooseError("foam_boundaries: Destination field size does not match OpenFOAM patch '",
-                   boundary,
-                   "'.");
-    }
-  }
-
-  if (_accessor)
-  {
     // Map destination coordinates through the common frame into the source frame.
     const auto map_point = [&](const Foam::vector & point)
     {
@@ -93,6 +63,7 @@ LibMeshToFoamTransfer<T>::initialSetup(const MultiAppCoordTransform & source_tra
       return source_transform.mapBack(destination_transform(target_point));
     };
     const auto & mesh = _local_destination->get().mesh().fvMesh();
+    auto & accessor = _accessor->get();
 
     // Cache cell and face centres in the same order as their destination field entries.
     if (_volume)
@@ -103,10 +74,34 @@ LibMeshToFoamTransfer<T>::initialSetup(const MultiAppCoordTransform & source_tra
         _volume_points.push_back(map_point(point));
     }
 
+    // Validate each selected patch before mapping its face centres.
+    local_boundaries = _boundaries ? *_boundaries : accessor.boundaryNames();
+    const auto & patches = mesh.boundary();
     for (const auto & boundary : local_boundaries)
     {
-      const auto & patch = mesh.boundary()[mesh.boundary().findIndex(boundary)];
-      auto & points = _boundary_points[boundary];
+      // Create an empty point list for the patch and detect duplicate selections.
+      const auto [entry, inserted] = _boundary_points.try_emplace(boundary);
+      if (!inserted)
+        mooseError("foam_boundaries: Patch '", boundary, "' is specified more than once.");
+
+      const auto patch_id = patches.findIndex(boundary);
+      if (patch_id < 0)
+        mooseError("foam_boundaries: Unknown OpenFOAM patch '", boundary, "'.");
+
+      if (!accessor.hasBoundaryField(boundary))
+        mooseError("foam_boundaries: Receiving accessor '",
+                   _field_name,
+                   "' has no boundary field '",
+                   boundary,
+                   "'.");
+
+      const auto & patch = patches[patch_id];
+      if (patch.size() != accessor.boundaryField(boundary).size())
+        mooseError("foam_boundaries: Destination field size does not match OpenFOAM patch '",
+                   boundary,
+                   "'.");
+
+      auto & points = entry->second;
       points.reserve(patch.size());
       for (const auto & point : patch.Cf())
         points.push_back(map_point(point));

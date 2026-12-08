@@ -16,7 +16,7 @@ public:
 
 private:
   template <typename T>
-  void initializeTransfer();
+  std::unique_ptr<LibMeshToFoamTransferBase> initializeTransfer();
 
   std::unique_ptr<LibMeshToFoamTransferBase> _transfer;
   /// Registered destination object name

@@ -74,20 +74,18 @@ MultiApplibMeshToFoamTransfer::execute()
     const auto & source = getActiveFromProblem().getVariable(
         0, _libmesh_var_name, Moose::VarKindType::VAR_ANY, Moose::VarFieldType::VAR_FIELD_ANY);
     if (source.fieldType() == Moose::VarFieldType::VAR_FIELD_VECTOR)
-      initializeTransfer<Foam::vector>();
+      _transfer = initializeTransfer<Foam::vector>();
     else if (source.fieldType() == Moose::VarFieldType::VAR_FIELD_STANDARD)
-      initializeTransfer<Foam::scalar>();
+      _transfer = initializeTransfer<Foam::scalar>();
     else
       paramError("libmesh_variable", "Transfers support scalar and vector fields only.");
-
-    _transfer->initialSetup(getActiveFromTransform(), getActiveToTransform());
   }
 
   _transfer->execute();
 }
 
 template <typename T>
-void
+std::unique_ptr<LibMeshToFoamTransferBase>
 MultiApplibMeshToFoamTransfer::initializeTransfer()
 {
   LibMeshVariableAccessor<T> source(getActiveFromProblem(), _libmesh_var_name);
@@ -112,10 +110,12 @@ MultiApplibMeshToFoamTransfer::initializeTransfer()
   if (isParamSetByUser("foam_boundaries"))
     boundaries = getParam<std::vector<std::string>>("foam_boundaries");
 
-  _transfer = std::make_unique<LibMeshToFoamTransfer<T>>(std::move(evaluator),
-                                                         local_destination,
-                                                         comm(),
-                                                         _foam_var_name,
-                                                         getParam<bool>("volume"),
-                                                         std::move(boundaries));
+  auto transfer = std::make_unique<LibMeshToFoamTransfer<T>>(std::move(evaluator),
+                                                             local_destination,
+                                                             comm(),
+                                                             _foam_var_name,
+                                                             getParam<bool>("volume"),
+                                                             std::move(boundaries));
+  transfer->initialSetup(getActiveFromTransform(), getActiveToTransform());
+  return transfer;
 }
