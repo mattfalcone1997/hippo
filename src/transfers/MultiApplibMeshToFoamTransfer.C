@@ -90,7 +90,7 @@ template <typename T>
 void
 MultiApplibMeshToFoamTransfer::initializeTransfer()
 {
-  LibMeshSourceField<T> source(getActiveFromProblem(), _libmesh_var_name);
+  LibMeshVariableAccessor<T> source(getActiveFromProblem(), _libmesh_var_name);
   std::unique_ptr<LibMeshTransferEvaluator<T>> evaluator;
   if (getParam<MooseEnum>("evaluation_method") == "nearest_location")
     evaluator = std::make_unique<LibMeshNearestLocationEvaluator<T>>(

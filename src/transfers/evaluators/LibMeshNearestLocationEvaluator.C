@@ -16,7 +16,7 @@
 /// MOOSE constructor
 template <typename T>
 LibMeshNearestLocationEvaluator<T>::LibMeshNearestLocationEvaluator(
-    LibMeshSourceField<T> source,
+    LibMeshVariableAccessor<T> source,
     FEProblemBase & problem,
     bool use_displaced,
     const libMesh::Parallel::Communicator & communicator,
@@ -34,7 +34,7 @@ LibMeshNearestLocationEvaluator<T>::LibMeshNearestLocationEvaluator(
 /// Convenience constructor to allow testing independent of MOOSE
 template <typename T>
 LibMeshNearestLocationEvaluator<T>::LibMeshNearestLocationEvaluator(
-    LibMeshSourceField<T> source,
+    LibMeshVariableAccessor<T> source,
     libMesh::MeshBase & geometry_mesh,
     const libMesh::Parallel::Communicator & communicator,
     const MooseEnum & source_type,

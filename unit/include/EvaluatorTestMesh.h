@@ -147,7 +147,7 @@ struct EvaluatorTestMesh
   getShapeEvaluator(libMesh::EquationSystems * geometry = nullptr)
   {
     return std::make_unique<LibMeshShapeFunctionEvaluator<T>>(
-        LibMeshSourceField<T>(system, variable), geometry ? geometry->get_mesh() : mesh, comm);
+        LibMeshVariableAccessor<T>(system, variable), geometry ? geometry->get_mesh() : mesh, comm);
   }
 
   template <typename T = Foam::scalar>
@@ -157,7 +157,7 @@ struct EvaluatorTestMesh
                       libMesh::MeshBase * geometry = nullptr)
   {
     return std::make_unique<LibMeshNearestLocationEvaluator<T>>(
-        LibMeshSourceField<T>(system, variable),
+        LibMeshVariableAccessor<T>(system, variable),
         geometry ? *geometry : mesh,
         comm,
         MooseEnum("nodes centroids variable_default", mode),

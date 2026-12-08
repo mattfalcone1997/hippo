@@ -6,7 +6,7 @@
 
 template <typename T>
 LibMeshShapeFunctionEvaluator<T>::LibMeshShapeFunctionEvaluator(
-    LibMeshSourceField<T> source,
+    LibMeshVariableAccessor<T> source,
     FEProblemBase & problem,
     bool use_displaced,
     const libMesh::Parallel::Communicator & communicator)
@@ -16,7 +16,7 @@ LibMeshShapeFunctionEvaluator<T>::LibMeshShapeFunctionEvaluator(
 
 template <typename T>
 LibMeshShapeFunctionEvaluator<T>::LibMeshShapeFunctionEvaluator(
-    LibMeshSourceField<T> source,
+    LibMeshVariableAccessor<T> source,
     libMesh::MeshBase & geometry,
     const libMesh::Parallel::Communicator & communicator)
   : LibMeshTransferEvaluator<T>(source, communicator),

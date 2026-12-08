@@ -1,6 +1,6 @@
 #pragma once
 
-#include "LibMeshSourceField.h"
+#include "LibMeshVariableAccessor.h"
 #include "libmesh/parallel.h"
 #include <array>
 #include <tuple>
@@ -18,7 +18,7 @@ class LibMeshTransferEvaluator
 {
 public:
   /// The source system and communicator must outlive this evaluator.
-  LibMeshTransferEvaluator(LibMeshSourceField<T> source,
+  LibMeshTransferEvaluator(LibMeshVariableAccessor<T> source,
                            const libMesh::Parallel::Communicator & communicator)
     : _source(std::move(source)), _communicator(communicator)
   {
@@ -39,7 +39,7 @@ protected:
     dof_id_type entity_id = 0;
   };
 
-  LibMeshSourceField<T> _source;
+  LibMeshVariableAccessor<T> _source;
 
   static libMesh::MeshBase & getSourceMesh(FEProblemBase & problem, bool use_displaced);
   virtual std::vector<EvaluationContribution> evaluateLocal(const Point & point) const = 0;

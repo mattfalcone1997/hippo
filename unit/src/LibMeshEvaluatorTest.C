@@ -373,7 +373,7 @@ TEST_F(LibMeshEvaluatorTest, VectorShapeUsesDisplacedGeometry)
   const auto value = [](const Point & p) { return Foam::vector(1. + p(0), 2. + p(1), 0.); };
   source.projectVector(value);
   LibMeshShapeFunctionEvaluator<Foam::vector> shape(
-      LibMeshSourceField<Foam::vector>(source.system, source.variable), geometry.mesh, comm);
+      LibMeshVariableAccessor<Foam::vector>(source.system, source.variable), geometry.mesh, comm);
   // Search and evaluate on displaced geometry, using DOFs from the original source mesh.
   expectVectorValues(shape, {Point(10.3, 0.4)}, {value(Point(0.3, 0.4))});
 }

@@ -20,7 +20,7 @@ class LibMeshNearestLocationEvaluator : public LibMeshTransferEvaluator<T>
 public:
   /// Source geometry, topology, ownership, and variable support must remain fixed.
   /// The source problem, solution, and communicator must outlive this evaluator.
-  LibMeshNearestLocationEvaluator(LibMeshSourceField<T> source,
+  LibMeshNearestLocationEvaluator(LibMeshVariableAccessor<T> source,
                                   FEProblemBase & problem,
                                   bool use_displaced,
                                   const libMesh::Parallel::Communicator & communicator,
@@ -29,7 +29,7 @@ public:
 
   /// Direct libMesh entry point, the source reader supplies variable_default semantics.
   /// Geometry must share source entity IDs/topology. All dependencies must outlive this object.
-  LibMeshNearestLocationEvaluator(LibMeshSourceField<T> source,
+  LibMeshNearestLocationEvaluator(LibMeshVariableAccessor<T> source,
                                   libMesh::MeshBase & geometry,
                                   const libMesh::Parallel::Communicator & communicator,
                                   const MooseEnum & source_type,

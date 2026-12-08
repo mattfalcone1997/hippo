@@ -10,12 +10,12 @@ template <typename T>
 class LibMeshShapeFunctionEvaluator : public LibMeshTransferEvaluator<T>
 {
 public:
-  LibMeshShapeFunctionEvaluator(LibMeshSourceField<T> source,
+  LibMeshShapeFunctionEvaluator(LibMeshVariableAccessor<T> source,
                                 FEProblemBase & problem,
                                 bool use_displaced,
                                 const libMesh::Parallel::Communicator & communicator);
   /// Own the reader, borrowing its source system and matching geometry for the evaluator lifetime.
-  LibMeshShapeFunctionEvaluator(LibMeshSourceField<T> source,
+  LibMeshShapeFunctionEvaluator(LibMeshVariableAccessor<T> source,
                                 libMesh::MeshBase & geometry,
                                 const libMesh::Parallel::Communicator & communicator);
 
