@@ -2,6 +2,8 @@
 
 #include "InputParameters.h"
 #include "MultiAppTransfer.h"
+#include <functional>
+#include <optional>
 
 class FoamProblem;
 
@@ -16,8 +18,8 @@ protected:
   void prepareApplications();
 
   /// Child endpoints are absent on parent ranks that do not host the child.
-  bool hasActiveFromProblem() const { return _active_from_problem != nullptr; }
-  bool hasActiveToProblem() const { return _active_to_problem != nullptr; }
+  bool hasActiveFromProblem() const { return _active_from_problem.has_value(); }
+  bool hasActiveToProblem() const { return _active_to_problem.has_value(); }
 
   /// Getter for the active source transform
   const MultiAppCoordTransform & getActiveFromTransform() const { return *_from_transforms[0]; }
@@ -36,7 +38,8 @@ protected:
   FoamProblem & foamProblem(FEProblemBase & problem) const;
 
 private:
-  // Borrowed local endpoints, refreshed by prepareApplications. Null means absent on this rank.
-  FEProblemBase * _active_from_problem = nullptr;
-  FEProblemBase * _active_to_problem = nullptr;
+  // Borrowed local endpoints, refreshed by prepareApplications. An empty optional means absent on
+  // this rank.
+  std::optional<std::reference_wrapper<FEProblemBase>> _active_from_problem;
+  std::optional<std::reference_wrapper<FEProblemBase>> _active_to_problem;
 };

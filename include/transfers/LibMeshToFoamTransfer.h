@@ -2,54 +2,63 @@
 
 #include "FoamFieldAccessor.h"
 #include "LibMeshTransferEvaluator.h"
+#include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <vector>
 
-/// Hide value-type selection at the boundary between the MultiApp transfer and typed evaluation.
+class FoamProblem;
+class MultiAppCoordTransform;
+
+/// Non-templated interface used by the MOOSE-facing transfer after value-type selection.
 class LibMeshToFoamTransferBase
 {
 public:
   virtual ~LibMeshToFoamTransferBase() = default;
-  virtual bool hasAccessor() const = 0;
-  /// Whether internal storage exists, including a valid zero-sized field.
-  virtual bool hasInternalField() const = 0;
-  virtual bool hasBoundaryField(const std::string & boundary) const = 0;
-
-  /// Return the fixed local size, error if internal storage is absent.
-  virtual Foam::label internalSize() const = 0;
-  /// An absent boundary is distinct from a boundary with zero local faces.
-  virtual Foam::label boundarySize(const std::string & boundary) const = 0;
-  virtual std::vector<std::string> boundaryNames() const = 0;
-  virtual void evaluateInternal(const std::vector<Point> & points) const = 0;
-  virtual void evaluateBoundary(const std::string & boundary,
-                                const std::vector<Point> & points) const = 0;
+  /// Collectively validate storage and cache destination points in the source frame.
+  virtual void initialSetup(const MultiAppCoordTransform & source_transform,
+                            const MultiAppCoordTransform & destination_transform) = 0;
+  virtual void execute() const = 0;
 };
 
-/// Own an evaluator and borrow its matching destination accessor, without search or geometry logic.
+/// Own destination mapping and evaluation into borrowed OpenFOAM storage.
 template <typename T>
 class LibMeshToFoamTransfer : public LibMeshToFoamTransferBase
 {
 public:
-  /// The accessor and its storage must outlive this connection. A null accessor is valid on source-only ranks.
+  /// The destination, its storage, and communicator must outlive this transfer.
+  /// An absent local destination means this rank does not host the child.
+  /// Omitted boundaries use accessor defaults.
   LibMeshToFoamTransfer(std::unique_ptr<LibMeshTransferEvaluator<T>> evaluator,
-                        FoamFieldAccessor<T> * accessor);
-  bool hasAccessor() const override { return _accessor; }
-  bool hasInternalField() const override;
-  bool hasBoundaryField(const std::string & boundary) const override
-  {
-    return _accessor && _accessor->hasBoundaryField(boundary);
-  }
-  Foam::label internalSize() const override;
-  Foam::label boundarySize(const std::string & boundary) const override;
-  std::vector<std::string> boundaryNames() const override { return _accessor->boundaryNames(); };
-  void evaluateInternal(const std::vector<Point> & points) const override;
-  void evaluateBoundary(const std::string & boundary,
-                        const std::vector<Point> & points) const override;
+                        std::optional<std::reference_wrapper<FoamProblem>> local_destination,
+                        const libMesh::Parallel::Communicator & communicator,
+                        std::string field_name,
+                        bool volume,
+                        std::optional<std::vector<std::string>> boundaries);
+
+  void initialSetup(const MultiAppCoordTransform & source_transform,
+                    const MultiAppCoordTransform & destination_transform) override;
+  /// All parent ranks participate, including those without local destination storage.
+  void execute() const override;
 
 private:
+  void validateVolumeDestination() const;
+
   std::unique_ptr<LibMeshTransferEvaluator<T>> _evaluator;
-  FoamFieldAccessor<T> * _accessor;
+  /// Local OpenFOAM destination, absent on parent ranks that do not host the child.
+  /// The MultiApp validates its type before constructing this transfer.
+  std::optional<std::reference_wrapper<FoamProblem>> _local_destination;
+  std::optional<std::reference_wrapper<FoamFieldAccessor<T>>> _accessor;
+  const libMesh::Parallel::Communicator & _communicator;
+  const std::string _field_name;
+  const bool _volume;
+  /// Input selection, resolved during setup to the common boundary evaluation order.
+  /// An engaged empty list explicitly disables boundary transfers.
+  std::optional<std::vector<std::string>> _boundaries;
+  std::vector<Point> _volume_points;
+  std::map<std::string, std::vector<Point>> _boundary_points;
 };
 
 extern template class LibMeshToFoamTransfer<Foam::scalar>;
