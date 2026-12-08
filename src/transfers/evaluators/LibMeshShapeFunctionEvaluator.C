@@ -27,10 +27,10 @@ LibMeshShapeFunctionEvaluator<T>::LibMeshShapeFunctionEvaluator(
 }
 
 template <typename T>
-std::vector<typename LibMeshShapeFunctionEvaluator<T>::EvaluationContribution>
+std::vector<Evaluation<T>>
 LibMeshShapeFunctionEvaluator<T>::evaluateLocal(const Point & point) const
 {
-  EvaluationContribution local_contribution;
+  Evaluation<T> local_contribution;
   for (const auto * elem : findCandidateElements(point))
   {
     // Only the owning rank contributes, so ghost elements are not counted twice.

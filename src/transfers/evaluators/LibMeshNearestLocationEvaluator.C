@@ -122,7 +122,7 @@ LibMeshNearestLocationEvaluator<T>::LibMeshNearestLocationEvaluator(
 }
 
 template <typename T>
-std::vector<typename LibMeshNearestLocationEvaluator<T>::EvaluationContribution>
+std::vector<Evaluation<T>>
 LibMeshNearestLocationEvaluator<T>::evaluateLocal(const Point & point) const
 {
   if (!_tree)
@@ -169,7 +169,7 @@ LibMeshNearestLocationEvaluator<T>::evaluateLocal(const Point & point) const
                     });
 
   // Create vector with the selected candidates
-  std::vector<EvaluationContribution> selected;
+  std::vector<Evaluation<T>> selected;
   selected.reserve(selected_count);
   for (unsigned int i = 0; i < selected_count; ++i)
   {
@@ -192,13 +192,12 @@ LibMeshNearestLocationEvaluator<T>::sampleValue(std::size_t sample_index) const
 
 template <typename T>
 void
-LibMeshNearestLocationEvaluator<T>::accumulateContribution(
-    std::vector<EvaluationContribution> & results,
-    const EvaluationContribution & contribution) const
+LibMeshNearestLocationEvaluator<T>::accumulateContribution(std::vector<Evaluation<T>> & results,
+                                                           const Evaluation<T> & contribution) const
 {
   if (!contribution.count)
     return;
-  const auto prefer = [](const EvaluationContribution & a, const EvaluationContribution & b)
+  const auto prefer = [](const Evaluation<T> & a, const Evaluation<T> & b)
   {
     return a.distance_squared < b.distance_squared ||
            (a.distance_squared == b.distance_squared && a.entity_id < b.entity_id);

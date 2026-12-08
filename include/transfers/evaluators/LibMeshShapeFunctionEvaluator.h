@@ -23,8 +23,7 @@ protected:
   using EvaluatorBase = LibMeshTransferEvaluator<T>;
   using EvaluatorBase::_source;
   using EvaluatorBase::getSourceMesh;
-  using typename EvaluatorBase::EvaluationContribution;
-  std::vector<EvaluationContribution> evaluateLocal(const Point & point) const override;
+  std::vector<Evaluation<T>> evaluateLocal(const Point & point) const override;
 
 private:
   /// Query the locator within the source variable's active blocks.

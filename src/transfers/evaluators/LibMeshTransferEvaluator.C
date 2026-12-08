@@ -16,27 +16,6 @@ LibMeshTransferEvaluator<T>::getSourceMesh(FEProblemBase & problem, bool use_dis
 }
 
 template <typename T>
-typename LibMeshTransferEvaluator<T>::PackedContribution
-LibMeshTransferEvaluator<T>::pack(const EvaluationContribution & contribution)
-{
-  PackedValue components;
-  for (unsigned int i = 0; i < components.size(); ++i)
-    components[i] = Foam::component(contribution.value, i);
-  return {components, contribution.count, contribution.distance_squared, contribution.entity_id};
-}
-
-template <typename T>
-typename LibMeshTransferEvaluator<T>::EvaluationContribution
-LibMeshTransferEvaluator<T>::unpack(const PackedContribution & response)
-{
-  const auto & [components, count, distance_squared, entity_id] = response;
-  T value = Foam::pTraits<T>::zero;
-  for (unsigned int i = 0; i < components.size(); ++i)
-    Foam::setComponent(value, i) = components[i];
-  return {value, count, distance_squared, entity_id};
-}
-
-template <typename T>
 void
 LibMeshTransferEvaluator<T>::evaluate(const std::vector<Point> & points,
                                       Foam::Field<T> & destination) const
@@ -51,30 +30,29 @@ LibMeshTransferEvaluator<T>::evaluate(const std::vector<Point> & points,
     for (processor_id_type pid = 0; pid < _communicator.size(); ++pid)
       requests.emplace(pid, points);
 
-  using PointContributions = std::vector<PackedContribution>;
-  std::vector<std::vector<EvaluationContribution>> results(points.size());
+  std::vector<std::vector<Evaluation<T>>> results(points.size());
   auto gather = [&](processor_id_type,
                     const std::vector<Point> & incoming_points,
-                    std::vector<PointContributions> & responses)
+                    std::vector<std::vector<Evaluation<T>>> & responses)
   {
     responses.resize(incoming_points.size());
+
     for (std::size_t i = 0; i < incoming_points.size(); ++i)
-    {
       for (const auto & contribution : evaluateLocal(incoming_points[i]))
         if (contribution.count)
-          responses[i].push_back(pack(contribution));
-    }
+          responses[i].push_back(contribution);
   };
+
   auto accumulate = [&](processor_id_type,
                         const std::vector<Point> &,
-                        const std::vector<PointContributions> & responses)
+                        const std::vector<std::vector<Evaluation<T>>> & responses)
   {
     for (std::size_t i = 0; i < responses.size(); ++i)
       for (const auto & response : responses[i])
-        accumulateContribution(results[i], unpack(response));
+        accumulateContribution(results[i], response);
   };
 
-  PointContributions * dummy = nullptr;
+  std::vector<Evaluation<T>> * dummy = nullptr;
   libMesh::Parallel::pull_parallel_vector_data(_communicator, requests, gather, accumulate, dummy);
 
   // Synchronize misses before any rank can start another collective evaluation.
@@ -111,9 +89,8 @@ LibMeshTransferEvaluator<T>::evaluate(const std::vector<Point> & points,
 
 template <typename T>
 void
-LibMeshTransferEvaluator<T>::accumulateContribution(
-    std::vector<EvaluationContribution> & results,
-    const EvaluationContribution & contribution) const
+LibMeshTransferEvaluator<T>::accumulateContribution(std::vector<Evaluation<T>> & results,
+                                                    const Evaluation<T> & contribution) const
 {
   if (!contribution.count)
     return;

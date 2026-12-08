@@ -40,10 +40,9 @@ protected:
   using EvaluatorBase = LibMeshTransferEvaluator<T>;
   using EvaluatorBase::_source;
   using EvaluatorBase::getSourceMesh;
-  using typename EvaluatorBase::EvaluationContribution;
-  std::vector<EvaluationContribution> evaluateLocal(const Point & point) const override;
-  void accumulateContribution(std::vector<EvaluationContribution> & results,
-                              const EvaluationContribution & contribution) const override;
+  std::vector<Evaluation<T>> evaluateLocal(const Point & point) const override;
+  void accumulateContribution(std::vector<Evaluation<T>> & results,
+                              const Evaluation<T> & contribution) const override;
 
 private:
   /// Read a selected local sample without synchronizing the solution.
