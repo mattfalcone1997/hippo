@@ -30,6 +30,7 @@ LibMeshTransferEvaluator<T>::evaluate(const std::vector<Point> & points,
     for (processor_id_type pid = 0; pid < _communicator.size(); ++pid)
       requests.emplace(pid, points);
 
+  // Collect responses from all ranks and merge them per query point.
   std::vector<std::vector<Evaluation<T>>> results(points.size());
   auto gather = [&](processor_id_type,
                     const std::vector<Point> & incoming_points,
@@ -38,9 +39,7 @@ LibMeshTransferEvaluator<T>::evaluate(const std::vector<Point> & points,
     responses.resize(incoming_points.size());
 
     for (std::size_t i = 0; i < incoming_points.size(); ++i)
-      for (const auto & contribution : evaluateLocal(incoming_points[i]))
-        if (contribution.count)
-          responses[i].push_back(contribution);
+      responses[i] = evaluateLocal(incoming_points[i]);
   };
 
   auto accumulate = [&](processor_id_type,
@@ -78,28 +77,18 @@ LibMeshTransferEvaluator<T>::evaluate(const std::vector<Point> & points,
     mooseError("No source sample contributed to a requested point on another rank.");
   }
 
+  // Divide the retained sums by the total number of source values for each point.
   for (std::size_t i = 0; i < results.size(); ++i)
   {
-    T value = Foam::pTraits<T>::zero;
+    T sum = Foam::pTraits<T>::zero;
+    std::size_t count = 0;
     for (const auto & contribution : results[i])
-      value += contribution.value;
-    destination[i] = value / results[i].size();
+    {
+      sum += contribution.value;
+      count += contribution.count;
+    }
+    destination[i] = sum / count;
   }
-}
-
-template <typename T>
-void
-LibMeshTransferEvaluator<T>::accumulateContribution(std::vector<Evaluation<T>> & results,
-                                                    const Evaluation<T> & contribution) const
-{
-  if (!contribution.count)
-    return;
-  if (results.empty())
-    results.emplace_back();
-  auto & result = results.front();
-  const auto count = result.count + contribution.count;
-  result.value = (result.value * result.count + contribution.value) / count;
-  result.count = count;
 }
 
 template class LibMeshTransferEvaluator<Foam::scalar>;

@@ -24,6 +24,9 @@ protected:
   using EvaluatorBase::_source;
   using EvaluatorBase::getSourceMesh;
   std::vector<Evaluation<T>> evaluateLocal(const Point & point) const override;
+  /// Accumulate element sums and counts for the query point.
+  void accumulateContribution(std::vector<Evaluation<T>> & results,
+                              const Evaluation<T> & contribution) const override;
 
 private:
   /// Query the locator within the source variable's active blocks.

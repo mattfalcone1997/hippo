@@ -31,11 +31,13 @@ public:
 protected:
   LibMeshVariableAccessor<T> _source;
 
+  /// Select the source mesh used to locate query points, using the displaced mesh when requested.
   static libMesh::MeshBase & getSourceMesh(FEProblemBase & problem, bool use_displaced);
+  /// Return evaluations with positive counts, or an empty list for a local miss.
   virtual std::vector<Evaluation<T>> evaluateLocal(const Point & point) const = 0;
-  /// Combine incoming local sums into an element-count-weighted average.
+  /// Merge a received evaluation into the results for its query point.
   virtual void accumulateContribution(std::vector<Evaluation<T>> & results,
-                                      const Evaluation<T> & contribution) const;
+                                      const Evaluation<T> & contribution) const = 0;
 
 private:
   const libMesh::Parallel::Communicator & _communicator;

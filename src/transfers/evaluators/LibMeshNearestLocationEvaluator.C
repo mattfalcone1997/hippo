@@ -45,72 +45,14 @@ LibMeshNearestLocationEvaluator<T>::LibMeshNearestLocationEvaluator(
   if (!_num_nearest_points)
     mooseError("num_nearest_points must be greater than zero.");
 
-  auto & system = source.system();
-  const auto variable_number = source.variable();
-  const auto & fe_type = system.variable_type(variable_number);
-
-  auto & source_mesh = system.get_mesh();
-  const auto system_number = system.number();
-
   if (source_type != "nodes" && source_type != "centroids" && source_type != "variable_default")
     mooseError("Unknown nearest-location source_type: ", source_type, ".");
   _sample_nodes = source_type == "nodes" || (source_type == "variable_default" && source.isNodal());
 
   if (_sample_nodes)
-  {
-    bool has_p_refinement = false;
-    for (const auto * elem : source_mesh.active_local_element_ptr_range())
-    {
-      if (elem->p_level() > 0)
-      {
-        has_p_refinement = true;
-        break;
-      }
-    }
-    communicator.max(has_p_refinement);
-    if (has_p_refinement)
-    {
-      mooseError("Nearest-location node sampling does not support p-refined source meshes; "
-                 "use source_type = centroids.");
-    }
-
-    if (libMesh::FEInterface::get_continuity(fe_type) == libMesh::DISCONTINUOUS ||
-        libMesh::FEInterface::get_continuity(fe_type) == libMesh::SIDE_DISCONTINUOUS)
-      mooseError("Source variable cannot be sampled at nodes as it is discontinuous.");
-
-    if ((fe_type.family != libMesh::LAGRANGE && fe_type.family != libMesh::LAGRANGE_VEC) ||
-        (fe_type.order != libMesh::FIRST && fe_type.order != libMesh::SECOND))
-      mooseError(
-          "Nearest-location node sampling supports only first- and second-order Lagrange fields.");
-
-    for (const auto * node : source_mesh.local_node_ptr_range())
-    {
-      unsigned n_dofs = node->n_dofs(system_number, variable_number);
-      if (n_dofs)
-      {
-        if (n_dofs > Foam::pTraits<T>::nComponents)
-          mooseError("Source node has more components than the destination field.");
-
-        _points.push_back(geometry_mesh.node_ref(node->id()));
-        _sample_ids.push_back(node->id());
-      }
-    }
-  }
+    collectNodeSamples(geometry_mesh, communicator);
   else
-  {
-    std::vector<dof_id_type> dofs;
-    for (const auto * elem : source_mesh.active_local_element_ptr_range())
-    {
-      if (!system.variable(variable_number).active_on_subdomain(elem->subdomain_id()))
-        continue;
-      // Element DOFs alone exclude nodal fields, so inspect all variable DOFs on the element.
-      system.get_dof_map().dof_indices(elem, dofs, variable_number);
-      if (dofs.empty())
-        continue;
-      _points.push_back(geometry_mesh.elem_ref(elem->id()).vertex_average());
-      _sample_ids.push_back(elem->id());
-    }
-  }
+    collectCentroidSamples(geometry_mesh);
 
   // KDTree retains iterators into _points; never modify its storage after this point.
   if (!_points.empty())
@@ -118,6 +60,75 @@ LibMeshNearestLocationEvaluator<T>::LibMeshNearestLocationEvaluator(
     if (_points.size() > std::numeric_limits<unsigned int>::max())
       mooseError("Too many local samples for the nearest-location KDTree query interface.");
     _tree = std::make_unique<KDTree>(_points, max_leaf_size);
+  }
+}
+
+template <typename T>
+void
+LibMeshNearestLocationEvaluator<T>::collectNodeSamples(
+    const libMesh::MeshBase & geometry_mesh, const libMesh::Parallel::Communicator & communicator)
+{
+  const auto & source_mesh = _source.mesh();
+  const auto & system = _source.system();
+  const auto variable_number = _source.variable();
+  const auto & fe_type = system.variable_type(variable_number);
+
+  bool has_p_refinement = false;
+  for (const auto * elem : source_mesh.active_local_element_ptr_range())
+  {
+    if (elem->p_level() > 0)
+    {
+      has_p_refinement = true;
+      break;
+    }
+  }
+  communicator.max(has_p_refinement);
+  if (has_p_refinement)
+  {
+    mooseError("Nearest-location node sampling does not support p-refined source meshes; "
+               "use source_type = centroids.");
+  }
+
+  const auto continuity = libMesh::FEInterface::get_continuity(fe_type);
+  if (continuity == libMesh::DISCONTINUOUS || continuity == libMesh::SIDE_DISCONTINUOUS)
+    mooseError("Source variable cannot be sampled at nodes as it is discontinuous.");
+
+  if ((fe_type.family != libMesh::LAGRANGE && fe_type.family != libMesh::LAGRANGE_VEC) ||
+      (fe_type.order != libMesh::FIRST && fe_type.order != libMesh::SECOND))
+    mooseError(
+        "Nearest-location node sampling supports only first- and second-order Lagrange fields.");
+
+  for (const auto * node : source_mesh.local_node_ptr_range())
+  {
+    const auto n_dofs = node->n_dofs(system.number(), variable_number);
+    if (!n_dofs)
+      continue;
+    if (n_dofs > Foam::pTraits<T>::nComponents)
+      mooseError("Source node has more components than the destination field.");
+
+    _points.push_back(geometry_mesh.node_ref(node->id()));
+    _sample_ids.push_back(node->id());
+  }
+}
+
+template <typename T>
+void
+LibMeshNearestLocationEvaluator<T>::collectCentroidSamples(const libMesh::MeshBase & geometry_mesh)
+{
+  const auto & system = _source.system();
+  const auto variable_number = _source.variable();
+  const auto & variable = system.variable(variable_number);
+  std::vector<dof_id_type> dofs;
+  for (const auto * elem : _source.mesh().active_local_element_ptr_range())
+  {
+    if (!variable.active_on_subdomain(elem->subdomain_id()))
+      continue;
+    // Element DOFs alone exclude nodal fields, so inspect all variable DOFs on the element.
+    system.get_dof_map().dof_indices(elem, dofs, variable_number);
+    if (dofs.empty())
+      continue;
+    _points.push_back(geometry_mesh.elem_ref(elem->id()).vertex_average());
+    _sample_ids.push_back(elem->id());
   }
 }
 
@@ -133,22 +144,20 @@ LibMeshNearestLocationEvaluator<T>::evaluateLocal(const Point & point) const
   auto search_count = selected_count;
   std::vector<std::size_t> indices;
   std::vector<Real> distances;
+  // Expand the search until it includes every sample tied at the distance cutoff.
+  // The sort below then breaks those ties by entity ID.
   while (true)
   {
     distances.resize(search_count);
     _tree->neighborSearch(point, search_count, indices, distances);
 
-    // distance squared of Nth value (or number of samples)
     const Real cutoff_dist_squared = distances[selected_count - 1];
-    // Whether the last sample is greater than the cutoff distance
     const bool found_farther_sample = distances.back() > cutoff_dist_squared;
-    // Whether all samples have been searched
     const bool searched_all_samples = search_count == sample_count;
-    // If either all samples have been searched or a sample found further away we are done
     if (searched_all_samples || found_farther_sample)
       break;
 
-    // If not, double search count or select number of samples and repeat
+    // double the search count until the sample count is reached
     search_count = search_count > sample_count / 2 ? sample_count : search_count * 2;
   }
 
@@ -186,6 +195,9 @@ LibMeshNearestLocationEvaluator<T>::sampleValue(std::size_t sample_index) const
   const auto id = _sample_ids[sample_index];
   if (_sample_nodes)
     return _source.nodalValue(_source.mesh().node_ref(id));
+
+  // The search geometry may be displaced. Read the centroid value at the matching
+  // element's vertex average on the original source mesh.
   const auto & elem = _source.mesh().elem_ref(id);
   return _source.elementValue(elem, elem.vertex_average());
 }
@@ -195,8 +207,6 @@ void
 LibMeshNearestLocationEvaluator<T>::accumulateContribution(std::vector<Evaluation<T>> & results,
                                                            const Evaluation<T> & contribution) const
 {
-  if (!contribution.count)
-    return;
   const auto prefer = [](const Evaluation<T> & a, const Evaluation<T> & b)
   {
     return a.distance_squared < b.distance_squared ||

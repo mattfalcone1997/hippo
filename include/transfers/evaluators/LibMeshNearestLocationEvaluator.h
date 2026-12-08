@@ -45,6 +45,10 @@ protected:
                               const Evaluation<T> & contribution) const override;
 
 private:
+  void collectNodeSamples(const libMesh::MeshBase & geometry_mesh,
+                          const libMesh::Parallel::Communicator & communicator);
+  void collectCentroidSamples(const libMesh::MeshBase & geometry_mesh);
+
   /// Read a selected local sample without synchronizing the solution.
   T sampleValue(std::size_t sample_index) const;
 

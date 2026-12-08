@@ -39,12 +39,27 @@ LibMeshShapeFunctionEvaluator<T>::evaluateLocal(const Point & point) const
     if (!elem->contains_point(point))
       continue;
 
-    // Interface points may belong to several elements. Keep their sum and count
-    // so the distributed average weights elements equally, rather than ranks.
+    // At an interface, C^0 fields agree across elements, while discontinuous fields
+    // can have a different value in each element. Keep the sum and count so every containing
+    // element has equal weight in the average across ranks.
     local_contribution.value += _source.elementValue(*elem, point);
     ++local_contribution.count;
   }
+  if (local_contribution.count == 0)
+    return {};
   return {local_contribution};
+}
+
+template <typename T>
+void
+LibMeshShapeFunctionEvaluator<T>::accumulateContribution(std::vector<Evaluation<T>> & results,
+                                                         const Evaluation<T> & contribution) const
+{
+  if (results.empty())
+    results.emplace_back();
+  auto & result = results.front();
+  result.value += contribution.value;
+  result.count += contribution.count;
 }
 
 template <typename T>

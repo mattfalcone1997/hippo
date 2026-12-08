@@ -10,7 +10,9 @@
 template <typename T>
 struct Evaluation
 {
+  /// Sum of the source values represented by this evaluation.
   T value = Foam::pTraits<T>::zero;
+  /// Number of source values in the sum.
   unsigned int count = 0;
   libMesh::Real distance_squared = 0.;
   libMesh::dof_id_type entity_id = 0;

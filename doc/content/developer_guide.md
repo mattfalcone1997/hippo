@@ -136,7 +136,7 @@ per-rank averaging and lowest-rank tie-break. MOOSE's optional `search_value_con
 diagnostics are not implemented here. Targets outside the source mesh receive a
 nearest-location value; no eligible sample produces an error.
 
-The typed pipeline separates three responsibilities. `LibMeshSourceField<T>`
+The typed pipeline separates three responsibilities. `LibMeshVariableAccessor<T>`
 borrows the source system and reconstructs scalar or vector values. It has no
 search, communication, or destination state. `LibMeshTransferEvaluator<T>` owns
 its reader and handles source searches, typed MPI exchange, contribution
@@ -144,17 +144,25 @@ accumulation, and direct writes into a supplied `Foam::Field<T>`.
 
 Shape evaluation sends one local sum per source rank and combines contributions
 by element count. Nearest evaluation owns global sample selection, distance and
-entity-ID tie-breaking, and equal-weight averaging. The evaluator’s nested
-`EvaluationContribution` stores typed values, with MPI conversion confined to response packing. Scalar
-responses carry one value component and vector responses carry three.
+entity-ID tie-breaking, and equal-weight averaging. `Evaluation<T>` stores a
+sum, its source value count, and metadata for nearest-sample selection. TIMPI datatype
+specializations allow evaluations to be communicated directly, without separate
+packing and unpacking. Scalar responses carry one value component and vector
+responses carry three.
 
-`LibMeshToFoamTransfer<T>` owns the evaluator and borrows its matching destination
-accessor. It exposes a fixed storage layout and delegates internal/boundary
-operations, with empty fields on ranks without the requested destination. It
-contains no mesh coordinates or search logic. The MultiApp transfer selects this
-connection once from the source type and retains destination point determination,
-coordinate transforms, validation, and collective ordering. There is no mutable
-selected-destination state or callback from a source reader into an evaluator.
+`LibMeshToFoamTransfer<T>` owns the evaluator and the destination-side operation.
+Its collective setup resolves the borrowed accessor, validates storage, and caches
+cell and face centres mapped into the source frame. It retains the common boundary
+evaluation order and executes directly into internal and boundary fields, using
+empty fields on ranks without local destinations. Coordinate transforms are used
+during setup only, their references are not retained.
+
+`MultiAppFoamTransfer` prepares the single parent/child application pairing and
+provides local endpoint availability and transforms. `MultiApplibMeshToFoamTransfer`
+provides the MOOSE parameters, selects scalar or vector types from the source
+variable, constructs the evaluator and typed transfer, and invokes setup and
+execution through a non-templated interface. It currently supports only
+parent-to-child transfers.
 
 The evaluator builds its source KD-tree once and reads the current solution only
 for the selected local samples in each query. These
