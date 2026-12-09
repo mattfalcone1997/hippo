@@ -40,7 +40,7 @@ LibMeshNearestLocationEvaluator<T>::LibMeshNearestLocationEvaluator(
     const MooseEnum & source_type,
     unsigned int max_leaf_size,
     unsigned int num_nearest_points)
-  : LibMeshTransferEvaluator<T>(source, communicator), _num_nearest_points(num_nearest_points)
+  : EvaluatorBase(source, communicator), _num_nearest_points(num_nearest_points)
 {
   if (!_num_nearest_points)
     mooseError("num_nearest_points must be greater than zero.");
@@ -133,7 +133,7 @@ LibMeshNearestLocationEvaluator<T>::collectCentroidSamples(const libMesh::MeshBa
 }
 
 template <typename T>
-std::vector<Evaluation<T>>
+std::vector<NearestEvaluation<T>>
 LibMeshNearestLocationEvaluator<T>::evaluateLocal(const Point & point) const
 {
   if (!_tree)
@@ -178,12 +178,12 @@ LibMeshNearestLocationEvaluator<T>::evaluateLocal(const Point & point) const
                     });
 
   // Create vector with the selected candidates
-  std::vector<Evaluation<T>> selected;
+  std::vector<NearestEvaluation<T>> selected;
   selected.reserve(selected_count);
   for (unsigned int i = 0; i < selected_count; ++i)
   {
     const auto & [distance_squared, sample_index] = candidates[i];
-    selected.push_back({sampleValue(sample_index), 1, distance_squared, _sample_ids[sample_index]});
+    selected.push_back({sampleValue(sample_index), distance_squared, _sample_ids[sample_index]});
   }
   return selected;
 }
@@ -204,10 +204,10 @@ LibMeshNearestLocationEvaluator<T>::sampleValue(std::size_t sample_index) const
 
 template <typename T>
 void
-LibMeshNearestLocationEvaluator<T>::accumulateContribution(std::vector<Evaluation<T>> & results,
-                                                           const Evaluation<T> & contribution) const
+LibMeshNearestLocationEvaluator<T>::accumulateContribution(
+    std::vector<NearestEvaluation<T>> & results, const NearestEvaluation<T> & contribution) const
 {
-  const auto prefer = [](const Evaluation<T> & a, const Evaluation<T> & b)
+  const auto prefer = [](const NearestEvaluation<T> & a, const NearestEvaluation<T> & b)
   {
     return a.distance_squared < b.distance_squared ||
            (a.distance_squared == b.distance_squared && a.entity_id < b.entity_id);
@@ -216,6 +216,17 @@ LibMeshNearestLocationEvaluator<T>::accumulateContribution(std::vector<Evaluatio
   results.insert(position, contribution);
   if (results.size() > _num_nearest_points)
     results.pop_back();
+}
+
+template <typename T>
+T
+LibMeshNearestLocationEvaluator<T>::finalize(
+    const std::vector<NearestEvaluation<T>> & results) const
+{
+  T sum = Foam::pTraits<T>::zero;
+  for (const auto & evaluation : results)
+    sum += evaluation.value;
+  return sum / results.size();
 }
 
 template class LibMeshNearestLocationEvaluator<Foam::scalar>;

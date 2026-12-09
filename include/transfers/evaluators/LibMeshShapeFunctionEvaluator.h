@@ -1,13 +1,14 @@
 #pragma once
 
-#include "LibMeshTransferEvaluator.h"
+#include "LibMeshCollectiveEvaluator.h"
+#include "ShapeEvaluation.h"
 #include "libmesh/point_locator_base.h"
 #include <memory>
 #include <set>
 
 /// Locate containing owned elements and average their reconstructed field values.
 template <typename T>
-class LibMeshShapeFunctionEvaluator : public LibMeshTransferEvaluator<T>
+class LibMeshShapeFunctionEvaluator : public LibMeshCollectiveEvaluator<T, ShapeEvaluation<T>>
 {
 public:
   LibMeshShapeFunctionEvaluator(LibMeshVariableAccessor<T> source,
@@ -20,13 +21,14 @@ public:
                                 const libMesh::Parallel::Communicator & communicator);
 
 protected:
-  using EvaluatorBase = LibMeshTransferEvaluator<T>;
+  using EvaluatorBase = LibMeshCollectiveEvaluator<T, ShapeEvaluation<T>>;
   using EvaluatorBase::_source;
   using EvaluatorBase::getSourceMesh;
-  std::vector<Evaluation<T>> evaluateLocal(const Point & point) const override;
+  std::vector<ShapeEvaluation<T>> evaluateLocal(const Point & point) const override;
   /// Accumulate element sums and counts for the query point.
-  void accumulateContribution(std::vector<Evaluation<T>> & results,
-                              const Evaluation<T> & contribution) const override;
+  void accumulateContribution(std::vector<ShapeEvaluation<T>> & results,
+                              const ShapeEvaluation<T> & contribution) const override;
+  T finalize(const std::vector<ShapeEvaluation<T>> & results) const override;
 
 private:
   /// Query the locator within the source variable's active blocks.

@@ -136,19 +136,18 @@ per-rank averaging and lowest-rank tie-break. MOOSE's optional `search_value_con
 diagnostics are not implemented here. Targets outside the source mesh receive a
 nearest-location value; no eligible sample produces an error.
 
-The typed pipeline separates three responsibilities. `LibMeshVariableAccessor<T>`
-borrows the source system and reconstructs scalar or vector values. It has no
-search, communication, or destination state. `LibMeshTransferEvaluator<T>` owns
-its reader and handles source searches, typed MPI exchange, contribution
-accumulation, and direct writes into a supplied `Foam::Field<T>`.
+`LibMeshVariableAccessor<T>` borrows the source system and reconstructs scalar or
+vector values. `LibMeshTransferEvaluator<T>` provides the transfer-facing interface
+and selects the mesh used for source searches. `LibMeshCollectiveEvaluator<T, Evaluation>`
+owns the accessor, exchanges the concrete response type through MPI, and writes
+finalized values into a supplied `Foam::Field<T>`.
 
-Shape evaluation sends one local sum per source rank and combines contributions
-by element count. Nearest evaluation owns global sample selection, distance and
-entity-ID tie-breaking, and equal-weight averaging. `Evaluation<T>` stores a
-sum, its source value count, and metadata for nearest-sample selection. TIMPI datatype
-specializations allow evaluations to be communicated directly, without separate
-packing and unpacking. Scalar responses carry one value component and vector
-responses carry three.
+Each shape response carries the local element sum and count for one query point.
+The shape evaluator merges sums and counts across ranks and divides once by the
+total count. Each nearest response carries a sample value, squared distance, and
+entity ID. The nearest evaluator retains the globally closest samples, breaks
+distance ties by entity ID, and averages the retained values. Each response type
+has its own TIMPI datatype so MPI sends only the fields used by that evaluator.
 
 `LibMeshToFoamTransfer<T>` owns the evaluator and the destination-side operation.
 Its collective setup resolves the borrowed accessor, validates storage, and caches

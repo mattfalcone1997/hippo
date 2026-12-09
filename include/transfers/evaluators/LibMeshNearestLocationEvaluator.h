@@ -1,7 +1,8 @@
 #pragma once
 
-#include "LibMeshTransferEvaluator.h"
+#include "LibMeshCollectiveEvaluator.h"
 #include "KDTree.h"
+#include "NearestEvaluation.h"
 #include <cstddef>
 #include <memory>
 
@@ -15,7 +16,7 @@ class MeshBase;
 
 /// Fixed-count nearest sampling of owned nodes or element vertex averages on a fixed mesh.
 template <typename T>
-class LibMeshNearestLocationEvaluator : public LibMeshTransferEvaluator<T>
+class LibMeshNearestLocationEvaluator : public LibMeshCollectiveEvaluator<T, NearestEvaluation<T>>
 {
 public:
   /// Source geometry, topology, ownership, and variable support must remain fixed.
@@ -37,12 +38,13 @@ public:
                                   unsigned int num_nearest_points = 1);
 
 protected:
-  using EvaluatorBase = LibMeshTransferEvaluator<T>;
+  using EvaluatorBase = LibMeshCollectiveEvaluator<T, NearestEvaluation<T>>;
   using EvaluatorBase::_source;
   using EvaluatorBase::getSourceMesh;
-  std::vector<Evaluation<T>> evaluateLocal(const Point & point) const override;
-  void accumulateContribution(std::vector<Evaluation<T>> & results,
-                              const Evaluation<T> & contribution) const override;
+  std::vector<NearestEvaluation<T>> evaluateLocal(const Point & point) const override;
+  void accumulateContribution(std::vector<NearestEvaluation<T>> & results,
+                              const NearestEvaluation<T> & contribution) const override;
+  T finalize(const std::vector<NearestEvaluation<T>> & results) const override;
 
 private:
   void collectNodeSamples(const libMesh::MeshBase & geometry_mesh,

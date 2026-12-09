@@ -19,7 +19,7 @@ LibMeshShapeFunctionEvaluator<T>::LibMeshShapeFunctionEvaluator(
     LibMeshVariableAccessor<T> source,
     libMesh::MeshBase & geometry,
     const libMesh::Parallel::Communicator & communicator)
-  : LibMeshTransferEvaluator<T>(source, communicator),
+  : EvaluatorBase(source, communicator),
     _point_locator(geometry.sub_point_locator()),
     _source_processor_id(source.system().get_mesh().processor_id())
 {
@@ -27,10 +27,10 @@ LibMeshShapeFunctionEvaluator<T>::LibMeshShapeFunctionEvaluator(
 }
 
 template <typename T>
-std::vector<Evaluation<T>>
+std::vector<ShapeEvaluation<T>>
 LibMeshShapeFunctionEvaluator<T>::evaluateLocal(const Point & point) const
 {
-  Evaluation<T> local_contribution;
+  ShapeEvaluation<T> local_contribution;
   for (const auto * elem : findCandidateElements(point))
   {
     // Only the owning rank contributes, so ghost elements are not counted twice.
@@ -42,7 +42,7 @@ LibMeshShapeFunctionEvaluator<T>::evaluateLocal(const Point & point) const
     // At an interface, C^0 fields agree across elements, while discontinuous fields
     // can have a different value in each element. Keep the sum and count so every containing
     // element has equal weight in the average across ranks.
-    local_contribution.value += _source.elementValue(*elem, point);
+    local_contribution.sum += _source.elementValue(*elem, point);
     ++local_contribution.count;
   }
   if (local_contribution.count == 0)
@@ -52,14 +52,22 @@ LibMeshShapeFunctionEvaluator<T>::evaluateLocal(const Point & point) const
 
 template <typename T>
 void
-LibMeshShapeFunctionEvaluator<T>::accumulateContribution(std::vector<Evaluation<T>> & results,
-                                                         const Evaluation<T> & contribution) const
+LibMeshShapeFunctionEvaluator<T>::accumulateContribution(
+    std::vector<ShapeEvaluation<T>> & results, const ShapeEvaluation<T> & contribution) const
 {
   if (results.empty())
     results.emplace_back();
   auto & result = results.front();
-  result.value += contribution.value;
+  result.sum += contribution.sum;
   result.count += contribution.count;
+}
+
+template <typename T>
+T
+LibMeshShapeFunctionEvaluator<T>::finalize(const std::vector<ShapeEvaluation<T>> & results) const
+{
+  const auto & result = results.front();
+  return result.sum / result.count;
 }
 
 template <typename T>
