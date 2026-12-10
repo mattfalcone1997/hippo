@@ -33,6 +33,13 @@ MultiApplibMeshToFoamTransfer::validParams()
   params.addParam<MooseEnum>("evaluation_method",
                              MooseEnum("shape_function nearest_location", "shape_function"),
                              "Source field evaluation method.");
+  params.addRangeCheckedParam<Real>(
+      "bbox_factor",
+      1. + libMesh::TOLERANCE,
+      "bbox_factor >= 1",
+      "Width multiplier for the source rank bounding boxes used by shape_function. "
+      "Larger values can increase the number of ranks queried. "
+      "Parameter ignored when using nearest_location");
   params.addParam<MooseEnum>(
       "source_type",
       MooseEnum("nodes centroids variable_default", "variable_default"),
@@ -99,8 +106,11 @@ MultiApplibMeshToFoamTransfer::initializeTransfer()
         getParam<MooseEnum>("source_type"),
         getParam<unsigned int>("num_nearest_points"));
   else
-    evaluator = std::make_unique<LibMeshShapeFunctionEvaluator<T>>(
-        source, getActiveFromProblem(), _displaced_source_mesh, comm());
+    evaluator = std::make_unique<LibMeshShapeFunctionEvaluator<T>>(source,
+                                                                   getActiveFromProblem(),
+                                                                   _displaced_source_mesh,
+                                                                   comm(),
+                                                                   getParam<Real>("bbox_factor"));
 
   std::optional<std::reference_wrapper<FoamProblem>> local_destination;
   if (hasActiveToProblem())

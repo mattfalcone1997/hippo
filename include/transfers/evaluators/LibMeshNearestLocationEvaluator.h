@@ -45,6 +45,9 @@ protected:
   void accumulateContribution(std::vector<NearestEvaluation<T>> & results,
                               const NearestEvaluation<T> & contribution) const override;
   T finalize(const std::vector<NearestEvaluation<T>> & results) const override;
+  void selectSourceRanks(const Point & point,
+                         const std::vector<libMesh::BoundingBox> & boxes,
+                         std::vector<processor_id_type> & ranks) const override;
 
 private:
   void collectNodeSamples(const libMesh::MeshBase & geometry_mesh,
@@ -58,6 +61,7 @@ private:
   bool _sample_nodes = false;
   std::vector<dof_id_type> _sample_ids;
   std::vector<Point> _points;
+  std::vector<std::size_t> _sample_counts;
   // Declared last so the tree is destroyed before the points it references.
   std::unique_ptr<KDTree> _tree;
 };

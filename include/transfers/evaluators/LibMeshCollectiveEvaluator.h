@@ -2,7 +2,10 @@
 
 #include "LibMeshTransferEvaluator.h"
 #include "LibMeshVariableAccessor.h"
+#include "libmesh/bounding_box.h"
 #include "libmesh/parallel.h"
+#include <cstddef>
+#include <map>
 #include <utility>
 
 /// Exchange query points and typed evaluations across MPI ranks, then write the destination field.
@@ -29,8 +32,23 @@ protected:
   /// Combine the retained evaluations for a point with at least one result.
   virtual T finalize(const std::vector<Evaluation> & results) const = 0;
 
+  /// Gather local bounding boxes so every rank has each rank's bounding box.
+  void gatherSourceBoundingBox(const libMesh::BoundingBox & local_box);
+
+  /// Replace the contents of ranks with the source ranks that may contribute to this point.
+  virtual void selectSourceRanks(const Point & point,
+                                 const std::vector<libMesh::BoundingBox> & boxes,
+                                 std::vector<processor_id_type> & ranks) const = 0;
+
   LibMeshVariableAccessor<T> _source;
 
 private:
+  /// Group points by source rank and record their destination indices.
+  void groupPointsByRank(const std::vector<Point> & points,
+                         std::map<processor_id_type, std::vector<Point>> & points_by_rank,
+                         std::vector<std::vector<std::size_t>> & indices_by_rank) const;
+
   const libMesh::Parallel::Communicator & _communicator;
+  /// One source bounding box per rank, gathered before evaluation.
+  std::vector<libMesh::BoundingBox> _source_bounding_boxes;
 };

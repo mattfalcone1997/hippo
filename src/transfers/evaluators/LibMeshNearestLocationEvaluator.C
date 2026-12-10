@@ -10,8 +10,38 @@
 #include "libmesh/system.h"
 #include "libmesh/variable.h"
 #include <algorithm>
+#include <cmath>
 #include <limits>
 #include <utility>
+
+namespace
+{
+Real
+closestDistanceSquared(const Point & point, const libMesh::BoundingBox & box)
+{
+  Real distance_squared = 0.;
+  for (unsigned int d = 0; d < LIBMESH_DIM; ++d)
+  {
+    const auto closest_coordinate = std::clamp(point(d), box.min()(d), box.max()(d));
+    const auto distance = point(d) - closest_coordinate;
+    distance_squared += distance * distance;
+  }
+  return distance_squared;
+}
+
+Real
+farthestDistanceSquared(const Point & point, const libMesh::BoundingBox & box)
+{
+  Real distance_squared = 0.;
+  for (unsigned int d = 0; d < LIBMESH_DIM; ++d)
+  {
+    const auto distance =
+        std::max(std::abs(point(d) - box.min()(d)), std::abs(point(d) - box.max()(d)));
+    distance_squared += distance * distance;
+  }
+  return distance_squared;
+}
+}
 
 /// MOOSE constructor
 template <typename T>
@@ -60,6 +90,38 @@ LibMeshNearestLocationEvaluator<T>::LibMeshNearestLocationEvaluator(
     if (_points.size() > std::numeric_limits<unsigned int>::max())
       mooseError("Too many local samples for the nearest-location KDTree query interface.");
     _tree = std::make_unique<KDTree>(_points, max_leaf_size);
+  }
+
+  libMesh::BoundingBox box;
+  for (const auto & point : _points)
+    box.union_with(point);
+  this->gatherSourceBoundingBox(box);
+  communicator.allgather(_points.size(), _sample_counts);
+}
+
+template <typename T>
+void
+LibMeshNearestLocationEvaluator<T>::selectSourceRanks(
+    const Point & point,
+    const std::vector<libMesh::BoundingBox> & boxes,
+    std::vector<processor_id_type> & ranks) const
+{
+  ranks.clear();
+
+  // A box with enough samples gives an upper bound on the global Nth distance.
+  // With no such box, an infinite cutoff leaves every populated rank eligible.
+  auto cutoff = std::numeric_limits<Real>::infinity();
+  for (processor_id_type pid = 0; pid < boxes.size(); ++pid)
+    if (_sample_counts[pid] >= _num_nearest_points)
+      cutoff = std::min(cutoff, farthestDistanceSquared(point, boxes[pid]));
+
+  const bool has_cutoff = std::isfinite(cutoff);
+  for (processor_id_type pid = 0; pid < boxes.size(); ++pid)
+  {
+    // Keep equal distances so entity ID can still resolve ties.
+    if (!_sample_counts[pid] || (has_cutoff && closestDistanceSquared(point, boxes[pid]) > cutoff))
+      continue;
+    ranks.push_back(pid);
   }
 }
 
