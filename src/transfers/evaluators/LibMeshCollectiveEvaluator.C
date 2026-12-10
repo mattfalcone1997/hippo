@@ -19,17 +19,14 @@ LibMeshCollectiveEvaluator<T, Evaluation>::gatherSourceBoundingBox(
 }
 
 template <typename T, typename Evaluation>
-void
+typename LibMeshCollectiveEvaluator<T, Evaluation>::PointIndicesByRank
 LibMeshCollectiveEvaluator<T, Evaluation>::groupPointsByRank(
-    const std::vector<Point> & points,
-    std::map<processor_id_type, std::vector<Point>> & points_by_rank,
-    std::vector<std::vector<std::size_t>> & indices_by_rank) const
+    const std::vector<Point> & points) const
 {
   if (points.empty())
-    return;
+    return {};
 
-  indices_by_rank.resize(_source_bounding_boxes.size());
-  std::vector<std::vector<Point>> rank_points(_source_bounding_boxes.size());
+  PointIndicesByRank indices_by_rank(_source_bounding_boxes.size());
   std::vector<processor_id_type> ranks;
   // Each rank uses the gathered boxes to route its own queries.
   for (std::size_t i = 0; i < points.size(); ++i)
@@ -37,29 +34,34 @@ LibMeshCollectiveEvaluator<T, Evaluation>::groupPointsByRank(
     // Select the ranks that may contribute to this point.
     selectSourceRanks(points[i], _source_bounding_boxes, ranks);
     for (const auto pid : ranks)
-    {
-      // Keep points and destination indices in the same order to place replies correctly.
-      rank_points[pid].push_back(points[i]);
       indices_by_rank[pid].push_back(i);
-    }
   }
 
-  for (processor_id_type pid = 0; pid < rank_points.size(); ++pid)
-    if (!rank_points[pid].empty())
-      points_by_rank.emplace(pid, std::move(rank_points[pid]));
+  return indices_by_rank;
 }
 
 template <typename T, typename Evaluation>
 void
 LibMeshCollectiveEvaluator<T, Evaluation>::evaluate(const std::vector<Point> & points,
+                                                    const PointIndicesByRank & indices_by_rank,
                                                     Foam::Field<T> & destination) const
 {
   if (static_cast<std::size_t>(destination.size()) != points.size())
     mooseError("Destination field size must match the local evaluation point count.");
 
+  // Assemble MPI point lists from cached indices so coordinates are stored once between calls.
   std::map<processor_id_type, std::vector<Point>> points_by_rank;
-  std::vector<std::vector<std::size_t>> indices_by_rank;
-  groupPointsByRank(points, points_by_rank, indices_by_rank);
+  for (processor_id_type pid = 0; pid < indices_by_rank.size(); ++pid)
+  {
+    const auto & indices = indices_by_rank[pid];
+    if (indices.empty())
+      continue;
+
+    auto & rank_points = points_by_rank[pid];
+    rank_points.reserve(indices.size());
+    for (const auto index : indices)
+      rank_points.push_back(points[index]);
+  }
 
   // Collect responses from all ranks and merge them per query point.
   std::vector<std::vector<Evaluation>> results(points.size());

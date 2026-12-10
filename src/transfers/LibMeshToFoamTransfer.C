@@ -47,10 +47,10 @@ LibMeshToFoamTransfer<T>::initialSetup(const MultiAppCoordTransform & source_tra
     _accessor = std::ref(_local_destination->get().getFieldAccessor<T>(_field_name));
   validateVolumeDestination();
 
-  // Reset the cached destination mapping.
   _volume_points.clear();
+  _volume_indices_by_rank.clear();
   _boundary_points.clear();
-
+  _boundary_indices_by_rank.clear();
   std::vector<std::string> local_boundaries;
   if (_accessor)
   {
@@ -65,13 +65,14 @@ LibMeshToFoamTransfer<T>::initialSetup(const MultiAppCoordTransform & source_tra
     const auto & mesh = _local_destination->get().mesh().fvMesh();
     auto & accessor = _accessor->get();
 
-    // Cache cell and face centres in the same order as their destination field entries.
+    // Map cell and face centres in destination field order.
     if (_volume)
     {
       const auto & centres = mesh.C().primitiveField();
       _volume_points.reserve(centres.size());
       for (const auto & point : centres)
         _volume_points.push_back(map_point(point));
+      _volume_indices_by_rank = _evaluator->groupPointsByRank(_volume_points);
     }
 
     // Validate each selected patch before mapping its face centres.
@@ -79,7 +80,6 @@ LibMeshToFoamTransfer<T>::initialSetup(const MultiAppCoordTransform & source_tra
     const auto & patches = mesh.boundary();
     for (const auto & boundary : local_boundaries)
     {
-      // Create an empty point list for the patch and detect duplicate selections.
       const auto [entry, inserted] = _boundary_points.try_emplace(boundary);
       if (!inserted)
         mooseError("foam_boundaries: Patch '", boundary, "' is specified more than once.");
@@ -119,6 +119,13 @@ LibMeshToFoamTransfer<T>::initialSetup(const MultiAppCoordTransform & source_tra
     _communicator.set_union(boundaries);
     _boundaries.emplace(boundaries.begin(), boundaries.end());
   }
+
+  // Ranks without destination storage for a boundary use empty point and index lists.
+  for (const auto & boundary : *_boundaries)
+  {
+    const auto & points = _boundary_points[boundary];
+    _boundary_indices_by_rank.emplace(boundary, _evaluator->groupPointsByRank(points));
+  }
 }
 
 template <typename T>
@@ -126,22 +133,20 @@ void
 LibMeshToFoamTransfer<T>::execute() const
 {
   Foam::Field<T> empty_field;
-  const std::vector<Point> empty_points;
   if (_volume)
   {
     // Ranks without the child still participate with empty volume points and storage.
     auto & field = _accessor ? _accessor->get().internalField() : empty_field;
-    _evaluator->evaluate(_volume_points, field);
+    _evaluator->evaluate(_volume_points, _volume_indices_by_rank, field);
   }
   for (const auto & boundary : *_boundaries)
   {
-    // Ranks without the child or this accessor boundary participate with empty points and storage.
-    const auto local = _boundary_points.find(boundary);
-    const auto & points = local != _boundary_points.end() ? local->second : empty_points;
     auto & field = _accessor && _accessor->get().hasBoundaryField(boundary)
                        ? _accessor->get().boundaryField(boundary)
                        : empty_field;
-    _evaluator->evaluate(points, field);
+    const auto & points = _boundary_points.at(boundary);
+    auto & indices = _boundary_indices_by_rank.at(boundary);
+    _evaluator->evaluate(points, indices, field);
   }
 }
 

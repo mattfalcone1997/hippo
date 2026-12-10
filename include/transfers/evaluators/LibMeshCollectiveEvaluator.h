@@ -4,8 +4,6 @@
 #include "LibMeshVariableAccessor.h"
 #include "libmesh/bounding_box.h"
 #include "libmesh/parallel.h"
-#include <cstddef>
-#include <map>
 #include <utility>
 
 /// Exchange query points and typed evaluations across MPI ranks, then write the destination field.
@@ -14,7 +12,12 @@ template <typename T, typename Evaluation>
 class LibMeshCollectiveEvaluator : public LibMeshTransferEvaluator<T>
 {
 public:
-  void evaluate(const std::vector<Point> & points, Foam::Field<T> & destination) const override;
+  using PointIndicesByRank = typename LibMeshTransferEvaluator<T>::PointIndicesByRank;
+
+  PointIndicesByRank groupPointsByRank(const std::vector<Point> & points) const override;
+  void evaluate(const std::vector<Point> & points,
+                const PointIndicesByRank & indices_by_rank,
+                Foam::Field<T> & destination) const override;
 
 protected:
   /// The source system and communicator must outlive this evaluator.
@@ -43,11 +46,6 @@ protected:
   LibMeshVariableAccessor<T> _source;
 
 private:
-  /// Group points by source rank and record their destination indices.
-  void groupPointsByRank(const std::vector<Point> & points,
-                         std::map<processor_id_type, std::vector<Point>> & points_by_rank,
-                         std::vector<std::vector<std::size_t>> & indices_by_rank) const;
-
   const libMesh::Parallel::Communicator & _communicator;
   /// One source bounding box per rank, gathered before evaluation.
   std::vector<libMesh::BoundingBox> _source_bounding_boxes;

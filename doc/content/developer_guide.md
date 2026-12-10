@@ -100,14 +100,28 @@ evaluated first, followed by the common boundary order. No boundary-condition
 correction is performed after writing. An empty boundary selection with
 `volume = false` remains a valid no-op.
 
-Cell and face centres are mapped into the source coordinate frame and cached at
-setup. Geometry, topology, ownership, and receiving storage must remain fixed;
-source values are read again on every execution. Shape evaluation requires source
-elements covering the target cell centres; a boundary-only source mesh generally
-cannot provide volume values. Nearest-location evaluation retains its existing
-extrapolation behavior. MOOSE auxiliary mirroring remains boundary-only.
+Cell and face centres are mapped into the source coordinate frame and grouped by
+source rank at setup. The transfer keeps the point list and the indices assigned
+to each source rank. Each execution uses those indices to assemble requests and
+reads the current source values. Geometry, topology, ownership, and receiving
+storage must remain fixed. Shape evaluation requires source elements covering the
+target cell centres. A boundary-only source mesh generally cannot provide volume values.
+Nearest-location evaluation retains its existing extrapolation behavior. MOOSE
+auxiliary mirroring remains boundary-only.
 
 `MultiApplibMeshToFoamTransfer` uses `evaluation_method = shape_function` by default.
+Shape evaluation gathers a bounding box from each source rank at setup and sends
+each query to all ranks whose boxes contain it. The boxes use all geometry nodes
+of the eligible owned elements and include absolute padding for libMesh point
+containment. A rank with eligible infinite elements or non-Lagrange maps receives
+every query.
+
+Shape evaluation warns when routing uses node boxes for higher-order geometry.
+Curved elements can extend beyond the box between nodes. If the box omits a rank,
+other ranks may still contribute a value and the transfer can succeed with an
+incomplete result. `bbox_factor` adds margin by multiplying the padded box widths.
+It defaults to `1 + libMesh::TOLERANCE` and must be at least 1.
+
 To transfer the globally nearest source sample instead, set:
 
 ```text
@@ -130,6 +144,13 @@ all available samples are averaged. Exact distance ties are resolved by global e
 With stable geometry, field values, and entity IDs, selection and summation order are
 independent of source rank ownership. Each rank sends at most N owned samples; ghost
 copies do not contribute.
+
+Nearest-location evaluation builds an unscaled box from the owned samples on each rank.
+A rank with at least `num_nearest_points` samples gives an upper bound on the
+distance to the last selected sample. The evaluator skips empty ranks and ranks
+whose boxes are strictly farther away than the smallest such bound. When no
+single rank has enough samples to establish a bound, every populated rank is
+queried.
 
 This retains MOOSE's fixed-count averaging concept but deliberately differs from its
 per-rank averaging and lowest-rank tie-break. MOOSE's optional `search_value_conflicts`

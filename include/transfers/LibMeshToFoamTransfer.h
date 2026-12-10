@@ -17,7 +17,7 @@ class LibMeshToFoamTransferBase
 {
 public:
   virtual ~LibMeshToFoamTransferBase() = default;
-  /// Collectively validate storage and cache destination points in the source frame.
+  /// Collectively validate storage, map destination points, and prepare their request routing.
   virtual void initialSetup(const MultiAppCoordTransform & source_transform,
                             const MultiAppCoordTransform & destination_transform) = 0;
   virtual void execute() const = 0;
@@ -44,6 +44,8 @@ public:
   void execute() const override;
 
 private:
+  using PointIndicesByRank = typename LibMeshTransferEvaluator<T>::PointIndicesByRank;
+
   void validateVolumeDestination() const;
 
   std::unique_ptr<LibMeshTransferEvaluator<T>> _evaluator;
@@ -58,7 +60,9 @@ private:
   /// An engaged empty list explicitly disables boundary transfers.
   std::optional<std::vector<std::string>> _boundaries;
   std::vector<Point> _volume_points;
+  PointIndicesByRank _volume_indices_by_rank;
   std::map<std::string, std::vector<Point>> _boundary_points;
+  std::map<std::string, PointIndicesByRank> _boundary_indices_by_rank;
 };
 
 extern template class LibMeshToFoamTransfer<Foam::scalar>;
