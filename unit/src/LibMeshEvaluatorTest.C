@@ -67,7 +67,7 @@ TEST_F(LibMeshEvaluatorTest, ShapeRespectsVariableBlocks)
 
   Foam::Field<Foam::scalar> field(2, -99.);
   Point invalid_loc(1.7, 0.4); // Inside the mesh, but outside the variable's active block.
-  expectError([&]() { evaluator->evaluate({points[0], invalid_loc}, field); },
+  expectError([&]() { evaluatePoints(*evaluator, {points[0], invalid_loc}, field); },
               "No source sample contributed");
 }
 
@@ -218,18 +218,30 @@ TEST_F(LibMeshEvaluatorTest, ReusedEvaluatorsReadCurrentSolution)
   auto nodes = source.getNearestEvaluator("nodes");
   auto centroids = source.getNearestEvaluator("centroids");
 
-  // First evaluation
   const Point query(0.3, 0.4);
-  expectValues(*shape, {query}, {source_value(query)});
-  expectValues(*nodes, {query}, {source_value(Point(0., 0.))});
-  expectValues(*centroids, {query}, {source_value(Point(0.5, 0.5))});
 
-  // Reevaluate without recreating evaluator
+  // Group the points by source rank for each evaluator.
+  const std::vector<Point> points{query};
+  const auto shape_indices = shape->groupPointsByRank(points);
+  const auto node_indices = nodes->groupPointsByRank(points);
+  const auto centroid_indices = centroids->groupPointsByRank(points);
+  const auto check_values = [&](const auto & value)
+  {
+    Foam::Field<Foam::scalar> field(1, -999.);
+    shape->evaluate(points, shape_indices, field);
+    EXPECT_NEAR(field[0], value(query), 1e-10);
+    nodes->evaluate(points, node_indices, field);
+    EXPECT_NEAR(field[0], value(Point(0., 0.)), 1e-10);
+    centroids->evaluate(points, centroid_indices, field);
+    EXPECT_NEAR(field[0], value(Point(0.5, 0.5)), 1e-10);
+  };
+
+  check_values(source_value);
+
+  // Reuse the cached rank indices after changing the source solution.
   const auto shifted_value = [&](const Point & p) { return source_value(p) + 17.; };
   source.project(shifted_value);
-  expectValues(*shape, {query}, {shifted_value(query)});
-  expectValues(*nodes, {query}, {shifted_value(Point(0., 0.))});
-  expectValues(*centroids, {query}, {shifted_value(Point(0.5, 0.5))});
+  check_values(shifted_value);
 }
 
 TEST_F(LibMeshEvaluatorTest, FixedDisplacedGeometryUsesMatchingSourceEntities)
@@ -272,12 +284,13 @@ TEST_F(LibMeshEvaluatorTest, EmptyRequestsAndInvalidDestinationSizes)
   {
     // Check empty points and fields does nothing
     Foam::Field<Foam::scalar> empty;
-    evaluator->evaluate({}, empty);
+    evaluatePoints(*evaluator, {}, empty);
     EXPECT_EQ(empty.size(), 0);
 
     // Check different sizes of points and field causes error.
     Foam::Field<Foam::scalar> field(2, -99.);
-    expectError([&]() { evaluator->evaluate({Point(0.3, 0.4)}, field); }, "Destination field size");
+    expectError([&]() { evaluatePoints(*evaluator, {Point(0.3, 0.4)}, field); },
+                "Destination field size");
   }
 }
 
@@ -288,7 +301,7 @@ TEST_F(LibMeshEvaluatorTest, MissingSourcesRaiseErrors)
   source.project(source_value);
   auto shape = source.getShapeEvaluator();
   Foam::Field<Foam::scalar> field(2, -99.);
-  expectError([&]() { shape->evaluate({Point(0.3, 0.4), Point(3., 3.)}, field); },
+  expectError([&]() { evaluatePoints(*shape, {Point(0.3, 0.4), Point(3., 3.)}, field); },
               "No source sample contributed");
 
   // Variable not defined on any blocks so even points on the mesh will raise error
@@ -303,7 +316,7 @@ TEST_F(LibMeshEvaluatorTest, MissingSourcesRaiseErrors)
   for (const auto & mode : {"nodes", "centroids"})
   {
     auto evaluator = absent.getNearestEvaluator(mode);
-    expectError([&]() { evaluator->evaluate({Point(0.3, 0.4), Point(1.3, 0.4)}, field); },
+    expectError([&]() { evaluatePoints(*evaluator, {Point(0.3, 0.4), Point(1.3, 0.4)}, field); },
                 "No source sample contributed");
   }
 }

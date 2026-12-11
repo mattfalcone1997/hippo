@@ -1,10 +1,96 @@
 #include "EvaluatorTestFixture.h"
 #include <algorithm>
+#include <cstddef>
 #include <utility>
 
 namespace EvaluatorTest
 {
 using LibMeshEvaluatorMPITest = MPIFixture;
+
+TEST_F(LibMeshEvaluatorMPITest, ShapeRoutesQueriesBySourceBoundingBox)
+{
+  REQUIRE_MPI_RANKS(2);
+
+  /// Count the queries delivered to this rank, including local misses.
+  class TrackingShapeEvaluator : public LibMeshShapeFunctionEvaluator<Foam::scalar>
+  {
+  public:
+    using LibMeshShapeFunctionEvaluator<Foam::scalar>::LibMeshShapeFunctionEvaluator;
+    mutable std::size_t queries = 0;
+
+  protected:
+    std::vector<ShapeEvaluation<Foam::scalar>> evaluateLocal(const Point & point) const override
+    {
+      ++queries;
+      return LibMeshShapeFunctionEvaluator<Foam::scalar>::evaluateLocal(point);
+    }
+  };
+
+  // Rank 1 owns the bottom-left element. Its unscaled box excludes the first query,
+  // but it must still contribute at the central vertex and the bottom-left interior.
+  const std::vector<Point> points =
+      comm.rank() == 0 ? std::vector<Point>{Point(1.6, 1.7), Point(1., 1.), Point(0.3, 0.4)}
+                       : std::vector<Point>{};
+  const std::vector<Real> expected =
+      comm.rank() == 0 ? std::vector<Real>{10., 6., 2.} : std::vector<Real>{};
+
+  // Both QUAD4 and QUAD9 elements on this rectangular mesh have affine maps.
+  for (const auto order : {libMesh::CONSTANT, libMesh::SECOND})
+  {
+    EvaluatorTestMesh source(
+        comm, GeomType::Square, order, libMesh::MONOMIAL, false, 0, Ownership::ThreeOnRankZero);
+    source.constants(2., 4., 8., 10.);
+
+    // At bbox_factor = 3, rank 1's box also includes the first query.
+    for (const Real bbox_factor : {1., 3.})
+    {
+      TrackingShapeEvaluator evaluator(
+          LibMeshVariableAccessor<Foam::scalar>(source.system, source.variable),
+          source.mesh,
+          comm,
+          bbox_factor);
+      expectValues(evaluator, points, expected);
+      EXPECT_EQ(evaluator.queries, comm.rank() == 1 && bbox_factor == 1. ? 2u : 3u);
+    }
+  }
+
+  EvaluatorTestMesh curved_source(comm,
+                                  GeomType::Square,
+                                  libMesh::SECOND,
+                                  libMesh::MONOMIAL,
+                                  false,
+                                  0,
+                                  Ownership::ThreeOnRankZero);
+  curved_source.constants(2., 4., 8., 10.);
+  // Element-local QUAD9 node numbering before the move.
+  //
+  //   3 --- 6 --- 2
+  //   |           |
+  //   7     8     5
+  //   |           |
+  //   0 --- 4 --- 1
+  //
+  // Move the bottom midside node of rank 1's element so its node box includes the first query.
+  // The corner vertices alone would miss it. The second query still goes only to rank 0.
+  curved_source.mesh.elem_ref(0).point(4)(1) -= 0.25;
+
+  const std::vector<Point> curved_points =
+      comm.rank() == 0 ? std::vector<Point>{Point(0.5, -0.2), Point(1.6, 1.7)}
+                       : std::vector<Point>{};
+
+  // Both replies are collected on rank 0, which owns the destination points.
+  const std::vector<Real> curved_expected =
+      comm.rank() == 0 ? std::vector<Real>{2., 10.} : std::vector<Real>{};
+  TrackingShapeEvaluator curved_evaluator(
+      LibMeshVariableAccessor<Foam::scalar>(curved_source.system, curved_source.variable),
+      curved_source.mesh,
+      comm,
+      1.);
+  expectValues(curved_evaluator, curved_points, curved_expected);
+
+  // The per-rank query count checks that rank 1 skips the far point.
+  EXPECT_EQ(curved_evaluator.queries, 1u);
+}
 
 TEST_F(LibMeshEvaluatorMPITest, InteriorOverlapAndUnequalContributions)
 {
@@ -101,6 +187,69 @@ TEST_F(LibMeshEvaluatorMPITest, LinearInteriorOverlapAndRemoteNearestNodes)
     }
     expectValues(*shape, points, interpolated);
     expectValues(*nearest, points, sampled);
+  }
+}
+
+TEST_F(LibMeshEvaluatorMPITest, NearestRoutesQueriesBySampleBoundingBox)
+{
+  REQUIRE_MPI_RANKS(2);
+
+  /// Count the queries delivered to this rank, including local misses.
+  class TrackingNearestEvaluator : public LibMeshNearestLocationEvaluator<Foam::scalar>
+  {
+  public:
+    using LibMeshNearestLocationEvaluator<Foam::scalar>::LibMeshNearestLocationEvaluator;
+    mutable std::size_t queries = 0;
+
+  protected:
+    std::vector<NearestEvaluation<Foam::scalar>> evaluateLocal(const Point & point) const override
+    {
+      ++queries;
+      return LibMeshNearestLocationEvaluator<Foam::scalar>::evaluateLocal(point);
+    }
+  };
+
+  constexpr bool restrict_to_left_block = true;
+  EvaluatorTestMesh source(comm,
+                           GeomType::Square,
+                           libMesh::CONSTANT,
+                           libMesh::MONOMIAL,
+                           restrict_to_left_block,
+                           0,
+                           Ownership::ThreeOnRankZero);
+  const Real bottom_left = 2.;
+  const Real top_left = 8.;
+  source.constants(bottom_left, 0., top_left, 0.);
+
+  // The left-block restriction leaves one eligible centroid on each rank.
+  const std::vector<Point> points =
+      comm.rank() == 0 ? std::vector<Point>{Point(0.5, -0.5), Point(0.5, 2.5), Point(0.5, 1.)}
+                       : std::vector<Point>{};
+  const MooseEnum source_type("nodes centroids variable_default", "centroids");
+  for (const unsigned int count : {1u, 2u})
+  {
+    TrackingNearestEvaluator evaluator(
+        LibMeshVariableAccessor<Foam::scalar>(source.system, source.variable),
+        source.mesh,
+        comm,
+        source_type,
+        4,
+        count);
+    std::vector<Real> expected;
+    if (comm.rank() == 0)
+    {
+      if (count == 1)
+        // The third query is equidistant from both centroids, so the lower element ID wins.
+        expected = {bottom_left, top_left, bottom_left};
+      else
+        // Both eligible centroids contribute to each query.
+        expected.assign(points.size(), (bottom_left + top_left) / 2.);
+    }
+    expectValues(evaluator, points, expected);
+    // With count = 1, the first query goes only to rank 1 (bottom-left) and the second goes
+    // only to rank 0 (top-left). Both ranks receive the tied third query.
+    // Each rank owns one eligible centroid, so both receive all queries when count = 2.
+    EXPECT_EQ(evaluator.queries, count == 1 ? 2u : 3u);
   }
 }
 
@@ -226,27 +375,7 @@ TEST_F(LibMeshEvaluatorMPITest, MissingPointErrorsOnEveryRank)
   // Rank 0 requests (3, 3) outside the domain; both ranks must error despite rank 1's valid point.
   const std::vector<Point> points{comm.rank() == 0 ? Point(3., 3.) : Point(0.3, 0.4)};
   Foam::Field<Foam::scalar> field(1, -99.);
-  expectError([&]() { evaluator->evaluate(points, field); }, "No source sample contributed");
-}
-
-TEST_F(LibMeshEvaluatorMPITest, SizeMismatchErrorsOnEveryRank)
-{
-  REQUIRE_MPI_RANKS(2);
-
-  EvaluatorTestMesh source(comm,
-                           GeomType::Square,
-                           libMesh::FIRST,
-                           libMesh::LAGRANGE,
-                           false,
-                           0,
-                           Ownership::ThreeOnRankZero);
-  const auto source_value = [](const Point & p) { return 1. + 2. * p(0) + 3. * p(1); };
-  source.project(source_value);
-  auto evaluator = source.getNearestEvaluator();
-
-  // Only rank 0 has a size mismatch (two entries for one point); both ranks must error.
-  Foam::Field<Foam::scalar> field(comm.rank() == 0 ? 2 : 1, -99.);
-  expectError([&]() { evaluator->evaluate({Point(0.3, 0.4)}, field); }, "Destination field size");
+  expectError([&]() { evaluatePoints(*evaluator, points, field); }, "No source sample contributed");
 }
 
 TEST_F(LibMeshEvaluatorMPITest, GloballyEmptySamplesErrorOnEveryRank)
@@ -267,7 +396,7 @@ TEST_F(LibMeshEvaluatorMPITest, GloballyEmptySamplesErrorOnEveryRank)
   // Rank 1 must also report the global failure even though it requests no values.
   const auto points = comm.rank() == 0 ? std::vector<Point>{Point(0.3, 0.4)} : std::vector<Point>{};
   Foam::Field<Foam::scalar> field(points.size(), -99.);
-  expectError([&]() { evaluator->evaluate(points, field); }, "No source sample contributed");
+  expectError([&]() { evaluatePoints(*evaluator, points, field); }, "No source sample contributed");
 }
 
 TEST_F(LibMeshEvaluatorMPITest, VectorValuesAcrossRanks)

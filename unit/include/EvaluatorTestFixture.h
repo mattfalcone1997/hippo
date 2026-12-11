@@ -53,13 +53,22 @@ expectedNearestCentroidValue(const libMesh::MeshBase & mesh,
   return value(*best);
 }
 
+template <typename T>
+void
+evaluatePoints(const LibMeshTransferEvaluator<T> & evaluator,
+               const std::vector<Point> & points,
+               Foam::Field<T> & field)
+{
+  evaluator.evaluate(points, evaluator.groupPointsByRank(points), field);
+}
+
 inline void
 expectValues(const ScalarEvaluator & evaluator,
              const std::vector<Point> & points,
              const std::vector<Real> & expected)
 {
   Foam::Field<Foam::scalar> field(points.size(), -999.);
-  evaluator.evaluate(points, field);
+  evaluatePoints(evaluator, points, field);
   EXPECT_EQ(static_cast<std::size_t>(field.size()), expected.size());
   for (std::size_t i = 0; i < expected.size(); ++i)
     EXPECT_NEAR(field[i], expected[i], 1e-10) << "request " << i;
@@ -71,7 +80,7 @@ expectVectorValues(const LibMeshTransferEvaluator<Foam::vector> & evaluator,
                    const std::vector<Foam::vector> & expected)
 {
   Foam::Field<Foam::vector> field(points.size(), Foam::vector(-999., -999., -999.));
-  evaluator.evaluate(points, field);
+  evaluatePoints(evaluator, points, field);
   ASSERT_EQ(static_cast<std::size_t>(field.size()), expected.size());
   for (std::size_t i = 0; i < expected.size(); ++i)
     for (unsigned int component = 0; component < 3; ++component)
